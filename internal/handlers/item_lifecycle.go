@@ -85,3 +85,19 @@ func (a *API) SetItemStatus(c *gin.Context) {
 
 	c.JSON(http.StatusOK, item)
 }
+
+// DeleteItem removes an item that never held stock or appeared on a document.
+// Anything else is refused with a 409 that names what holds it; the way out
+// of circulation for those is the obsolete status.
+func (a *API) DeleteItem(c *gin.Context) {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		badRequest(c, "invalid item id")
+		return
+	}
+	if err := a.Store.DeleteItem(c.Request.Context(), id); err != nil {
+		storeErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}

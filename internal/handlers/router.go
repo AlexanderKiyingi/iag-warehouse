@@ -72,6 +72,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// Retiring or blocking a part is a different decision from editing its
 		// description, so it is a different permission on a different route.
 		v1.PATCH("/items/:id/status", appmw.RequirePermission("warehouse.change_item_status"), api.SetItemStatus)
+		// Only for an item created by mistake: refused once it has stock or documents.
+		v1.DELETE("/items/:id", appmw.RequirePermission("warehouse.change_item_status"), api.DeleteItem)
 		v1.GET("/items/:id/balances", appmw.RequireServiceOrPermission("warehouse.view_stock"), api.ItemBalances)
 		// Bulk companion to the per-item balances above: one row per item, so a
 		// list screen can show quantity on hand without a call per row.
