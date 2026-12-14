@@ -114,6 +114,8 @@ func main() {
 			SupplyChainTopic:      cfg.KafkaSupplyChainTopic,
 			DLQTopic:              cfg.KafkaDLQTopic,
 			AutoMESProductionPost: cfg.AutoMESProductionPost,
+			Alerts:                bus,
+			AlertRecipient:        events.DefaultNotifyRecipient(),
 		}, st)
 		go func() {
 			if err := kc.Run(ctx); err != nil {

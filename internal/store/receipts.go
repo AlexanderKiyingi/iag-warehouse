@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -353,7 +354,47 @@ func scanReceipts(rows pgx.Rows) ([]models.Receipt, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string, poID string, lines []ReceiptLineInput) (models.Receipt, error) {
+// UnmatchedGRNLine is a line of a procurement GRN the warehouse could not tie
+// to an item: its SKU names no item, or its item id is malformed, or it names
+// no item at all. It is not received; the draft receipt says so in its notes.
+type UnmatchedGRNLine struct {
+	SKU    string  `json:"sku,omitempty"`
+	ItemID string  `json:"item_id,omitempty"`
+	Qty    float64 `json:"qty"`
+	UOM    string  `json:"uom,omitempty"`
+	Reason string  `json:"reason"`
+}
+
+// UnmatchedGRNNotes is the receipt note listing lines that were not received.
+// It leads with "NOT RECEIVED" so it stands out wherever notes are shown.
+func UnmatchedGRNNotes(grnID string, unmatched []UnmatchedGRNLine) string {
+	if len(unmatched) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(unmatched))
+	for _, u := range unmatched {
+		what := u.SKU
+		if what == "" {
+			what = u.ItemID
+		}
+		if what == "" {
+			what = "a line with no item"
+		}
+		qty := strconv.FormatFloat(u.Qty, 'f', -1, 64)
+		if u.UOM != "" {
+			qty += " " + u.UOM
+		}
+		parts = append(parts, fmt.Sprintf("%s × %s (%s)", what, qty, u.Reason))
+	}
+	return fmt.Sprintf("NOT RECEIVED: %d line(s) on GRN %s could not be matched to an item: %s. "+
+		"Correct the SKU in procurement or create the item, then receive these on a separate receipt.",
+		len(unmatched), grnID, strings.Join(parts, "; "))
+}
+
+// CreateDraftReceiptFromGRNEvent raises the draft receipt for a posted GRN,
+// once per GRN. Lines the consumer could not match are listed in its notes
+// rather than dropped without a trace.
+func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string, poID string, lines []ReceiptLineInput, unmatched []UnmatchedGRNLine) (models.Receipt, error) {
 	var existing uuid.UUID
 	err := s.pool.QueryRow(ctx, `
 		SELECT target_id FROM wh_external_refs
@@ -365,11 +406,16 @@ func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return models.Receipt{}, err
 	}
+	var notes *string
+	if n := UnmatchedGRNNotes(grnID, unmatched); n != "" {
+		notes = &n
+	}
 	r, err := s.CreateReceipt(ctx, CreateReceiptInput{
 		ReceiptType: "grn",
 		SourceRef:   strPtr("procurement"),
 		GRNID:       strPtr(grnID),
 		POID:        strPtr(poID),
+		Notes:       notes,
 		Lines:       lines,
 	})
 	if err != nil {
