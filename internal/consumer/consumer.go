@@ -28,6 +28,16 @@ type Config struct {
 	DLQTopic string
 	// AutoMESProductionPost — see config.Config.AutoMESProductionPost.
 	AutoMESProductionPost bool
+	// Alerts raises warehouse.alert.raised for the stores desk (events.Bus).
+	// Nil disables alerts; unmatched GRN lines are still logged and noted.
+	Alerts Alerter
+	// AlertRecipient is the fallback when the desk audience is not routed.
+	AlertRecipient string
+}
+
+// Alerter is the part of events.Bus the consumer uses.
+type Alerter interface {
+	PublishAlertTo(ctx context.Context, channel, audience, recipient, templateID string, variables map[string]string, key string)
 }
 
 // An event that cannot be identified or routed is a producer contract problem,
@@ -160,10 +170,15 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 	}
 	linesRaw, ok := data["lines"].([]any)
 	if !ok {
-		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil)
+		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil)
 		return err
 	}
 	var lines []store.ReceiptLineInput
+	// Lines that cannot be tied to an item. These used to be skipped with no
+	// trace: a delivery for a mistyped or renamed SKU vanished from the
+	// receipt and nobody was told. They are now listed on the receipt, logged
+	// and raised to the stores desk.
+	var unmatched []store.UnmatchedGRNLine
 	for _, row := range linesRaw {
 		m, ok := row.(map[string]any)
 		if !ok {
@@ -176,26 +191,36 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		if qty <= 0 {
 			continue
 		}
+		uom, _ := strField(m, "uom")
+		miss := func(reason string) {
+			unmatched = append(unmatched, store.UnmatchedGRNLine{SKU: sku, ItemID: itemIDStr, Qty: qty, UOM: uom, Reason: reason})
+		}
 		var itemID uuid.UUID
 		if itemIDStr != "" {
 			id, err := uuid.Parse(itemIDStr)
 			if err != nil {
+				miss("the item id is not valid")
 				continue
 			}
 			itemID = id
 		} else if sku != "" {
 			id, err := c.store.GetItemIDBySKU(ctx, sku)
-			if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				miss("no item has this SKU")
 				continue
+			}
+			if err != nil {
+				// A database fault, not a missing item: retry the event.
+				return err
 			}
 			itemID = id
 		} else {
+			miss("the line names no item")
 			continue
 		}
 		if binCode == "" {
 			binCode = c.store.DefaultReceivingBinCode(ctx)
 		}
-		uom, _ := strField(m, "uom")
 		if uom == "" {
 			uom = "ea"
 		}
@@ -214,8 +239,28 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 			UnitCost: numField(m, "unit_price"),
 		})
 	}
-	_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines)
-	return err
+	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched)
+	if err != nil {
+		return err
+	}
+	if len(unmatched) > 0 {
+		c.reportUnmatched(ctx, grnID, poID, r.ID.String(), unmatched)
+	}
+	return nil
+}
+
+// reportUnmatched makes GRN lines that were not received impossible to miss:
+// an error in the log, and an alert to the stores desk.
+func (c *Consumer) reportUnmatched(ctx context.Context, grnID, poID, receiptID string, unmatched []store.UnmatchedGRNLine) {
+	note := store.UnmatchedGRNNotes(grnID, unmatched)
+	log.Printf("ERROR warehouse consumer: GRN %s (PO %s, receipt %s): %s", grnID, poID, receiptID, note)
+	if c.cfg.Alerts == nil {
+		return
+	}
+	c.cfg.Alerts.PublishAlertTo(ctx, "", "approvals.warehouse", c.cfg.AlertRecipient, "warehouse.alert", map[string]string{
+		"Title": fmt.Sprintf("GRN %s: %d line(s) not received", grnID, len(unmatched)),
+		"Body":  note,
+	}, "warehouse-grn-unmatched-"+grnID)
 }
 
 func (c *Consumer) handleMESCompleted(ctx context.Context, eventType string, data map[string]any) error {
