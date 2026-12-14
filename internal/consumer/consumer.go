@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 
@@ -391,13 +392,62 @@ func strPtr(s string) *string {
 	return &s
 }
 
+// handleDispatchCreated confirms the open pick list of every order a DMS
+// dispatch carries. A dispatch loads several orders onto one truck, so DMS
+// sends them as order_refs; a single order_ref / order_id is still accepted.
+// Until DMS sent order_refs the event held only {id, truckId}, so no dispatch
+// ever confirmed a pick list.
 func (c *Consumer) handleDispatchCreated(ctx context.Context, data map[string]any) error {
 	dispatchID, _ := strField(data, "dispatch_id")
-	orderRef, _ := strField(data, "order_ref")
-	if orderRef == "" {
-		orderRef, _ = strField(data, "order_id")
+	if dispatchID == "" {
+		dispatchID, _ = strField(data, "id")
 	}
-	return c.store.HandleDispatchCreated(ctx, dispatchID, orderRef)
+	refs := dispatchOrderRefs(data)
+	if len(refs) == 0 {
+		log.Printf("warehouse consumer: dms.dispatch.created %q carries no order reference; no pick list confirmed", dispatchID)
+		return nil
+	}
+	for _, ref := range refs {
+		if err := c.store.HandleDispatchCreated(ctx, dispatchID, ref); err != nil {
+			return fmt.Errorf("dispatch %s order %s: %w", dispatchID, ref, err)
+		}
+	}
+	return nil
+}
+
+// dispatchOrderRefs reads the orders of a dispatch event: order_refs (or
+// order_ids) as a list, else the single order_ref / order_id. Blanks and
+// repeats are dropped; order is kept.
+func dispatchOrderRefs(data map[string]any) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, key := range []string{"order_refs", "order_ids"} {
+		switch v := data[key].(type) {
+		case []any:
+			for _, x := range v {
+				if s, ok := x.(string); ok {
+					add(s)
+				}
+			}
+		case []string:
+			for _, s := range v {
+				add(s)
+			}
+		}
+	}
+	for _, key := range []string{"order_ref", "order_id"} {
+		if s, ok := strField(data, key); ok {
+			add(s)
+		}
+	}
+	return out
 }
 
 func strField(data map[string]any, key string) (string, bool) {

@@ -28,3 +28,28 @@ func TestNumField(t *testing.T) {
 		t.Fatal("n")
 	}
 }
+
+func TestDispatchOrderRefs(t *testing.T) {
+	cases := []struct {
+		name string
+		data map[string]any
+		want []string
+	}{
+		{"list from DMS", map[string]any{"dispatch_id": "D1", "order_refs": []any{"O1", " O2 ", "", "O1"}}, []string{"O1", "O2"}},
+		{"order_ids list", map[string]any{"order_ids": []string{"O3"}}, []string{"O3"}},
+		{"single order_ref", map[string]any{"order_ref": "O4"}, []string{"O4"}},
+		{"single order_id", map[string]any{"order_id": "O5"}, []string{"O5"}},
+		{"old DMS payload", map[string]any{"id": "D2", "truckId": "T1"}, nil},
+	}
+	for _, tc := range cases {
+		got := dispatchOrderRefs(tc.data)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+			}
+		}
+	}
+}
