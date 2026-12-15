@@ -191,6 +191,7 @@ type StockBalance struct {
 
 type Receipt struct {
 	ID          uuid.UUID     `json:"id"`
+	ReceiptNo   *string       `json:"receipt_no,omitempty"` // GR-2026-000001, minted on create
 	ReceiptType string        `json:"receipt_type"`
 	Status      string        `json:"status"`
 	SourceRef   *string       `json:"source_ref,omitempty"`
@@ -233,6 +234,7 @@ type ReceiptLine struct {
 
 type Issue struct {
 	ID                 uuid.UUID   `json:"id"`
+	IssueNo            *string     `json:"issue_no,omitempty"` // IS-2026-000001, minted on create
 	Status             string      `json:"status"`
 	Department         *string     `json:"department,omitempty"`
 	CostCenter         *string     `json:"cost_center,omitempty"`

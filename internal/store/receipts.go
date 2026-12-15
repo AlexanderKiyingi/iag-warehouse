@@ -45,13 +45,13 @@ type CreateReceiptInput struct {
 
 // receiptReadCols selects a receipt plus its computed monetary value (Σ of the
 // priced lines) — value is not a stored column.
-const receiptReadCols = `id, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes,
+const receiptReadCols = `id, receipt_no, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes,
 	COALESCE((SELECT SUM(rl.qty * rl.unit_cost) FROM wh_receipt_lines rl WHERE rl.receipt_id = wh_receipts.id), 0) AS value,
 	posted_at, created_by, created_at, updated_at`
 
 func scanReceiptRow(row pgx.Row) (models.Receipt, error) {
 	var r models.Receipt
-	err := row.Scan(&r.ID, &r.ReceiptType, &r.Status, &r.SourceRef, &r.GRNID, &r.POID,
+	err := row.Scan(&r.ID, &r.ReceiptNo, &r.ReceiptType, &r.Status, &r.SourceRef, &r.GRNID, &r.POID,
 		&r.Supplier, &r.ReceivedBy, &r.Notes, &r.Value, &r.PostedAt, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt)
 	return r, err
 }
@@ -74,13 +74,20 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 		return models.Receipt{}, err
 	}
 
+	// The number is minted in this transaction, so a receipt that fails to
+	// commit gives its number back and the GR series stays gap-free.
+	receiptNo, err := nextDocumentNumber(ctx, tx, "receipt", "GR")
+	if err != nil {
+		return models.Receipt{}, err
+	}
+
 	var receipt models.Receipt
 	err = tx.QueryRow(ctx, `
-		INSERT INTO wh_receipts (receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes, posted_at, created_by, created_at, updated_at`,
-		in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy,
-	).Scan(&receipt.ID, &receipt.ReceiptType, &receipt.Status, &receipt.SourceRef, &receipt.GRNID, &receipt.POID, &receipt.Supplier, &receipt.ReceivedBy, &receipt.Notes, &receipt.PostedAt, &receipt.CreatedBy, &receipt.CreatedAt, &receipt.UpdatedAt)
+		INSERT INTO wh_receipts (receipt_no, receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, receipt_no, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes, posted_at, created_by, created_at, updated_at`,
+		receiptNo, in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy,
+	).Scan(&receipt.ID, &receipt.ReceiptNo, &receipt.ReceiptType, &receipt.Status, &receipt.SourceRef, &receipt.GRNID, &receipt.POID, &receipt.Supplier, &receipt.ReceivedBy, &receipt.Notes, &receipt.PostedAt, &receipt.CreatedBy, &receipt.CreatedAt, &receipt.UpdatedAt)
 	if err != nil {
 		return receipt, err
 	}

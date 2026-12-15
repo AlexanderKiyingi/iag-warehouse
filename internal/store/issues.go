@@ -40,12 +40,12 @@ type CreateIssueInput struct {
 	AllowRestrictedItems bool
 }
 
-const issueReadCols = `id, status, department, cost_center, production_order_ref, work_order_ref,
+const issueReadCols = `id, issue_no, status, department, cost_center, production_order_ref, work_order_ref,
 	requested_by, priority, batch_business_id, notes, posted_at, created_by, created_at, updated_at`
 
 func scanIssueRow(row pgx.Row) (models.Issue, error) {
 	var iss models.Issue
-	err := row.Scan(&iss.ID, &iss.Status, &iss.Department, &iss.CostCenter, &iss.ProductionOrderRef,
+	err := row.Scan(&iss.ID, &iss.IssueNo, &iss.Status, &iss.Department, &iss.CostCenter, &iss.ProductionOrderRef,
 		&iss.WorkOrderRef, &iss.RequestedBy, &iss.Priority, &iss.BatchBusinessID, &iss.Notes,
 		&iss.PostedAt, &iss.CreatedBy, &iss.CreatedAt, &iss.UpdatedAt)
 	return iss, err
@@ -68,11 +68,18 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		return models.Issue{}, err
 	}
 
+	// Minted inside the transaction: a refused or rolled-back issue gives its
+	// number back, so the IS series stays gap-free.
+	issueNo, err := nextDocumentNumber(ctx, tx, "issue", "IS")
+	if err != nil {
+		return models.Issue{}, err
+	}
+
 	issue, err := scanIssueRow(tx.QueryRow(ctx, `
-		INSERT INTO wh_issues (department, cost_center, production_order_ref, work_order_ref, requested_by, priority, batch_business_id, notes, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO wh_issues (issue_no, department, cost_center, production_order_ref, work_order_ref, requested_by, priority, batch_business_id, notes, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING `+issueReadCols,
-		in.Department, in.CostCenter, in.ProductionOrderRef, in.WorkOrderRef, in.RequestedBy, in.Priority, in.BatchBusinessID, in.Notes, in.CreatedBy,
+		issueNo, in.Department, in.CostCenter, in.ProductionOrderRef, in.WorkOrderRef, in.RequestedBy, in.Priority, in.BatchBusinessID, in.Notes, in.CreatedBy,
 	))
 	if err != nil {
 		return issue, err
