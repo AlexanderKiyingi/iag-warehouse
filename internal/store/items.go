@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,11 +16,11 @@ func (s *Store) ListItems(ctx context.Context, materialClass string) ([]models.I
 	var err error
 	if materialClass != "" {
 		rows, err = s.pool.Query(ctx, `
-			SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at
+			SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at
 			FROM wh_items WHERE material_class = $1 ORDER BY sku`, materialClass)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-			SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at
+			SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at
 			FROM wh_items ORDER BY sku`)
 	}
 	if err != nil {
@@ -29,23 +30,23 @@ func (s *Store) ListItems(ctx context.Context, materialClass string) ([]models.I
 	return scanItems(rows)
 }
 
-func (s *Store) CreateItem(ctx context.Context, sku, name, materialClass, trackingMode, uom string, minQty float64, maxQty *float64, attrs map[string]any) (models.Item, error) {
+func (s *Store) CreateItem(ctx context.Context, sku, name, materialClass, trackingMode, uom string, minQty float64, maxQty *float64, department string, attrs map[string]any) (models.Item, error) {
 	var item models.Item
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO wh_items (sku, name, material_class, tracking_mode, uom, min_qty, max_qty, attrs)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at`,
-		sku, name, materialClass, trackingMode, uom, minQty, maxQty, attrsOrEmpty(attrs),
-	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+		INSERT INTO wh_items (sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, attrs)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at`,
+		sku, name, materialClass, trackingMode, uom, minQty, maxQty, strings.TrimSpace(department), attrsOrEmpty(attrs),
+	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
 	return item, err
 }
 
 func (s *Store) GetItemBySKU(ctx context.Context, sku string) (models.Item, error) {
 	var item models.Item
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at
+		SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at
 		FROM wh_items WHERE sku = $1`, sku,
-	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return item, ErrNotFound
 	}
@@ -64,9 +65,9 @@ func (s *Store) GetItemIDBySKU(ctx context.Context, sku string) (uuid.UUID, erro
 func (s *Store) GetItem(ctx context.Context, id uuid.UUID) (models.Item, error) {
 	var item models.Item
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at
+		SELECT id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at
 		FROM wh_items WHERE id = $1`, id,
-	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return item, ErrNotFound
 	}
@@ -86,6 +87,7 @@ type UpdateItemInput struct {
 	TrackingMode  *string
 	MinQty        *float64
 	MaxQty        *float64
+	Department    *string
 	Attrs         map[string]any
 }
 
@@ -119,18 +121,21 @@ func (s *Store) UpdateItem(ctx context.Context, id uuid.UUID, in UpdateItemInput
 	if in.MaxQty != nil {
 		item.MaxQty = in.MaxQty
 	}
+	if in.Department != nil {
+		item.Department = strings.TrimSpace(*in.Department)
+	}
 	if in.Attrs != nil {
 		item.Attrs = in.Attrs
 	}
 	err = s.pool.QueryRow(ctx, `
 		UPDATE wh_items
 		SET name = $2, sku = $3, uom = $4, material_class = $5, tracking_mode = $6,
-		    min_qty = $7, max_qty = $8, attrs = $9, updated_at = NOW()
+		    min_qty = $7, max_qty = $8, attrs = $9, department = $10, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at`,
+		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at`,
 		id, item.Name, item.SKU, item.UOM, item.MaterialClass, item.TrackingMode,
-		item.MinQty, item.MaxQty, item.Attrs,
-	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+		item.MinQty, item.MaxQty, item.Attrs, item.Department,
+	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
 	if isUniqueViolation(err) {
 		return item, ErrDuplicateSKU
 	}
@@ -165,7 +170,7 @@ func scanItems(rows pgx.Rows) ([]models.Item, error) {
 	var out []models.Item
 	for rows.Next() {
 		var item models.Item
-		if err := rows.Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM, &item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

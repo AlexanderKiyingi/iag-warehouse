@@ -50,11 +50,19 @@ func main() {
 
 	for _, item := range items {
 		data := map[string]any{
-			"item_id": item.ItemID.String(),
-			"sku":     item.SKU,
-			"qty":     item.Qty,
-			"min_qty": item.MinQty,
+			"item_id":  item.ItemID.String(),
+			"sku":      item.SKU,
+			"qty":      item.Qty,
+			"min_qty":  item.MinQty,
 			"bin_code": item.BinCode,
+			// Procurement turns this event into a restock requisition charged
+			// to the using department, so it needs what to buy, how much, and
+			// who for — without calling back.
+			"name":        item.Name,
+			"uom":         item.UOM,
+			"max_qty":     item.MaxQty,
+			"reorder_qty": item.ReorderQty,
+			"department":  item.Department,
 		}
 		if bus.Enabled() {
 			bus.Publish(ctx, events.TypeStockBelowMinimum, data, item.SKU)

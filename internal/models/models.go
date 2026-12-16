@@ -107,6 +107,7 @@ type Item struct {
 	UOM           string         `json:"uom"`
 	MinQty        float64        `json:"min_qty"`
 	MaxQty        *float64       `json:"max_qty,omitempty"`
+	Department    string         `json:"department"` // "Used by department"; "" = not set
 	Status        string         `json:"status"`
 	Attrs         map[string]any `json:"attrs,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`

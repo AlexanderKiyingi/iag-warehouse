@@ -47,6 +47,7 @@ func (a *API) CreateItem(c *gin.Context) {
 		UOM           string         `json:"uom"`
 		MinQty        float64        `json:"min_qty"`
 		MaxQty        *float64       `json:"max_qty"`
+		Department    string         `json:"department"` // optional; "" = not set
 		Attrs         map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
@@ -87,7 +88,7 @@ func (a *API) CreateItem(c *gin.Context) {
 		body.UOM = "ea"
 	}
 	a.withIdempotency(c, func() (int, any) {
-		item, err := a.Store.CreateItem(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Attrs)
+		item, err := a.Store.CreateItem(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Department, body.Attrs)
 		if err != nil {
 			return http.StatusInternalServerError, gin.H{"error": err.Error()}
 		}
@@ -129,6 +130,7 @@ func (a *API) PatchItem(c *gin.Context) {
 		TrackingMode  *string        `json:"tracking_mode"`
 		MinQty        *float64       `json:"min_qty"`
 		MaxQty        *float64       `json:"max_qty"`
+		Department    *string        `json:"department"` // nil leaves it, "" clears it
 		Attrs         map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
@@ -165,6 +167,7 @@ func (a *API) PatchItem(c *gin.Context) {
 		TrackingMode:  body.TrackingMode,
 		MinQty:        body.MinQty,
 		MaxQty:        body.MaxQty,
+		Department:    body.Department,
 		Attrs:         body.Attrs,
 	})
 	if err != nil {

@@ -23,7 +23,7 @@ func TestListStockSummary(t *testing.T) {
 	f.seed(t, s, ctx, f.pickBin.Code, 12, 4)
 
 	// A second item, catalogued and never stocked.
-	empty, err := s.CreateItem(ctx, "SKU-EMPTY-"+f.suffix, "Never Stocked", "consumable", "bulk", "kg", 0, nil, nil)
+	empty, err := s.CreateItem(ctx, "SKU-EMPTY-"+f.suffix, "Never Stocked", "consumable", "bulk", "kg", 0, nil, "", nil)
 	if err != nil {
 		t.Fatalf("empty item: %v", err)
 	}
