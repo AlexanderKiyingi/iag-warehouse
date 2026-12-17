@@ -40,6 +40,9 @@ func TestDispatchOrderRefs(t *testing.T) {
 		{"single order_ref", map[string]any{"order_ref": "O4"}, []string{"O4"}},
 		{"single order_id", map[string]any{"order_id": "O5"}, []string{"O5"}},
 		{"old DMS payload", map[string]any{"id": "D2", "truckId": "T1"}, nil},
+		// logistics.shipment.dispatched, as decoded from JSON.
+		{"logistics shipment", map[string]any{"dispatch_id": "SHP-000123", "shipment_id": "s1", "order_refs": []any{"SO-2026-001"}}, []string{"SO-2026-001"}},
+		{"logistics shipment, no order", map[string]any{"dispatch_id": "SHP-000124", "order_refs": []any{}}, nil},
 	}
 	for _, tc := range cases {
 		got := dispatchOrderRefs(tc.data)

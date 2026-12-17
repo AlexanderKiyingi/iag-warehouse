@@ -155,7 +155,10 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleQCBatchReleased(ctx, data)
 	case "qc.batch.held":
 		return c.handleQCBatchHeld(ctx, data)
-	case "dms.dispatch.created":
+	case "dms.dispatch.created", "logistics.shipment.dispatched":
+		// iag-logistics-service sends the same keys (dispatch_id = the
+		// shipment reference, order_refs = its sales order) when a shipment
+		// goes In transit.
 		return c.handleDispatchCreated(ctx, data)
 	default:
 		return nil
@@ -438,7 +441,7 @@ func strPtr(s string) *string {
 }
 
 // handleDispatchCreated confirms the open pick list of every order a DMS
-// dispatch carries. A dispatch loads several orders onto one truck, so DMS
+// dispatch or a dispatched logistics shipment carries. A dispatch loads several orders onto one truck, so DMS
 // sends them as order_refs; a single order_ref / order_id is still accepted.
 // Until DMS sent order_refs the event held only {id, truckId}, so no dispatch
 // ever confirmed a pick list.
@@ -449,7 +452,7 @@ func (c *Consumer) handleDispatchCreated(ctx context.Context, data map[string]an
 	}
 	refs := dispatchOrderRefs(data)
 	if len(refs) == 0 {
-		log.Printf("warehouse consumer: dms.dispatch.created %q carries no order reference; no pick list confirmed", dispatchID)
+		log.Printf("warehouse consumer: dispatch %q carries no order reference; no pick list confirmed", dispatchID)
 		return nil
 	}
 	for _, ref := range refs {
