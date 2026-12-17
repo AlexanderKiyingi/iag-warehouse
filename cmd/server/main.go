@@ -18,6 +18,7 @@ import (
 	"iag-warehouse/backend/internal/db"
 	"iag-warehouse/backend/internal/events"
 	"iag-warehouse/backend/internal/handlers"
+	"iag-warehouse/backend/internal/lowstock"
 	"iag-warehouse/backend/internal/middleware"
 	"iag-warehouse/backend/internal/migrate"
 	"iag-warehouse/backend/internal/outbox"
@@ -74,6 +75,12 @@ func main() {
 	if bus.Enabled() {
 		pub := outbox.NewPublisher(outboxStore, bus)
 		go pub.Run(ctx)
+	}
+
+	if cfg.LowStockScanEvery > 0 {
+		go lowstock.RunEvery(ctx, pool, cfg.LowStockScanEvery, func(c context.Context) (int, error) {
+			return lowstock.Scan(c, st, bus, outboxStore)
+		})
 	}
 
 	var verifier *authclient.Verifier

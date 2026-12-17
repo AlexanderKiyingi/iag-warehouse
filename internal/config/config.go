@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/alvor-technologies/iag-platform-go/corsenv"
 	"github.com/alvor-technologies/iag-platform-go/runtimeenv"
@@ -59,6 +60,11 @@ type Config struct {
 	AutoMESProductionPost bool
 	// BaseCurrency stamps the valuation figures on movement events. Default UGX.
 	BaseCurrency string
+	// LowStockScanEvery runs the low-stock scan inside the server on this
+	// interval (LOW_STOCK_SCAN_EVERY, e.g. "24h"). Unset or "0" = off. Each
+	// scan reports every low item to procurement and alerts the stores desk,
+	// so anything under an hour is refused.
+	LowStockScanEvery time.Duration
 
 	// CountRequireSeparateApprover enforces segregation of duties on cycle
 	// counts: whoever raised, submitted or counted a sheet cannot approve it.
@@ -144,6 +150,17 @@ func Load() (*Config, error) {
 		IssueRequireReference:         !strings.EqualFold(os.Getenv("WAREHOUSE_ISSUE_REQUIRE_REFERENCE"), "false"),
 		ItemLifecycleEnforced:         !strings.EqualFold(os.Getenv("WAREHOUSE_ITEM_LIFECYCLE_ENFORCED"), "false"),
 		OrgName:                       getenv("WAREHOUSE_ORG_NAME", "Inspire Africa Group"),
+	}
+
+	if v := strings.TrimSpace(os.Getenv("LOW_STOCK_SCAN_EVERY")); v != "" && v != "0" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("LOW_STOCK_SCAN_EVERY: %q is not a duration like 24h", v)
+		}
+		if d < time.Hour {
+			return nil, fmt.Errorf("LOW_STOCK_SCAN_EVERY must be at least 1h (each scan alerts the stores desk), got %s", d)
+		}
+		c.LowStockScanEvery = d
 	}
 
 	if c.DatabaseURL == "" {
