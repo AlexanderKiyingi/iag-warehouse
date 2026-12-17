@@ -76,13 +76,15 @@ func EventData(item store.LowStockItem) map[string]any {
 		// Procurement turns this event into a restock requisition charged
 		// to the using department, so it needs what to buy, how much, and
 		// who for — without calling back.
-		"name":        item.Name,
-		"uom":         item.UOM,
-		"reorder_qty": item.ReorderQty,
-		"department":  item.Department,
+		"name":            item.Name,
+		"uom":             item.UOM,
+		"reorder_qty":     item.ReorderQty,
+		"department":      item.Department, // HR department code; '' = General
+		"department_name": item.DepartmentName,
 		// The department whose stock pool is low ("" = General). Procurement
 		// dedupes restocks on it when present.
-		"stock_department": item.StockDepartment,
+		"stock_department":      item.StockDepartment,
+		"stock_department_name": item.StockDepartmentName,
 	}
 	// No maximum set: leave max_qty out rather than send a 0 that reads as
 	// "keep none".

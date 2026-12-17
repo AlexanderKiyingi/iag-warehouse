@@ -69,7 +69,10 @@ Balances expose `qty`, `reserved`, and `available` (= `qty − reserved`); issue
 
 ### Stock per department (migration 043)
 
-Every stock position belongs to one department: `(item, bin, lot, serial, department)`. Department values are HR department names, the same text as an item's `department`. `""` is **General (no department)** stock.
+Every stock position belongs to one department: `(item, bin, lot, serial, department)`. Department values are **HR department codes** (migration 044), the same as an item's `department`. `""` is **General (no department)** stock.
+
+- **Departments come from HR.** `GET /departments[?include_inactive=true]` (`warehouse.view_item`) lists warehouse's copy of HR's departments `{code, name, active, ...}`; use it for pickers and send the `code`. A body may also send a department's exact HR name (any case); it is stored as the code. A department HR does not know (or has deactivated) is refused with `400 unknown department "X"`. While warehouse has no HR departments at all (HR never reached), the value is accepted as typed.
+- **Responses and events** carry `department` (the code) **and** `department_name` (HR's name; `"General"` for `""`), likewise `to_department_name` / `from_department_name`.
 
 - **Request bodies.** Receipt, issue, transfer, pick, production consume/output, adjustment, cycle-count, count-line, handling-unit load/unload, replenishment-task and scan-move lines accept `department`. Empty or absent = the item's own department; `"General"` (any case) = General stock; anything else = that department. Transfers also take `to_department` (default: keep the department).
 - **Issues, production consumption and picks** draw the line's department first, then General, never another department. A pick line that needs both comes back as two pick lines. Short → `422` naming the department, e.g. `insufficient stock for department "Fleet" (its own stock plus General)`.

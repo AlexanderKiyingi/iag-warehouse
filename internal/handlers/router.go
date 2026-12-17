@@ -46,6 +46,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if deps.StrictRBAC {
 		v1.Use(appmw.StrictRBAC())
 	}
+	// Every department code in a response gets its HR name beside it.
+	v1.Use(api.departmentNames())
 	{
 		v1.GET("/platform/status", appmw.RequireStaff(), api.PlatformStatus)
 		v1.GET("/bootstrap", appmw.RequirePermission("warehouse.view_overview"), api.Bootstrap)
@@ -73,6 +75,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/items", appmw.RequirePermission("warehouse.add_item"), api.CreateItem)
 		v1.GET("/items/:id", appmw.RequireServiceOrPermission("warehouse.view_item"), api.GetItem)
 		v1.PATCH("/items/:id", appmw.RequirePermission("warehouse.change_item"), api.PatchItem)
+		// The local copy of HR's departments (migration 044), for pickers:
+		// send a department's code (or exact name) wherever one is asked for.
+		v1.GET("/departments", appmw.RequireServiceOrPermission("warehouse.view_item"), api.ListDepartments)
 		v1.GET("/stock-categories", appmw.RequirePermission("warehouse.view_item"), api.ListStockCategories)
 		v1.POST("/stock-categories", appmw.RequirePermission("warehouse.change_item"), api.CreateStockCategory)
 		v1.PATCH("/stock-categories/:code", appmw.RequirePermission("warehouse.change_item"), api.PatchStockCategory)
@@ -272,6 +277,13 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			// Whether the valuation half of "quantity and value move together"
 			// is actually on, and what it has missed if it is not.
 			admin.GET("/valuation-health", api.ValuationHealth)
+			// Move department values written before HR codes (043's text
+			// backfill, or anything accepted while the HR copy was empty)
+			// onto HR codes. GET is the dry run. Applying rewrites whose
+			// stock a balance is, and can merge balances, which is a stock
+			// adjustment in all but name, so it also needs adjust_stock.
+			admin.GET("/departments/remap", api.PlanDepartmentRemap)
+			admin.POST("/departments/remap", appmw.RequirePermission("warehouse.adjust_stock"), api.ApplyDepartmentRemap)
 		}
 	}
 

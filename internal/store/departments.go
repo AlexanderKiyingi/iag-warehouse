@@ -16,8 +16,9 @@ import (
 // Stock per department (migration 043).
 //
 // A stock position is (item, bin, lot, serial, department). Department values
-// are plain department names, the same as wh_items.department; "" is General
-// (no department) stock, which any department may fall back on.
+// are HR department codes (migration 044; see hr_departments.go for how a
+// caller's value is resolved); "" is General (no department) stock, which any
+// department may fall back on.
 //
 // The rules every write path follows:
 //
@@ -239,7 +240,7 @@ func (s *Store) drawDepartmentStockTx(ctx context.Context, tx pgx.Tx, key balanc
 	return draws, nil
 }
 
-// itemDepartment is the item's own department, trimmed.
+// itemDepartment is the item's own department, trimmed, as stored.
 func itemDepartment(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, itemID uuid.UUID) (string, error) {
@@ -251,16 +252,24 @@ func itemDepartment(ctx context.Context, q interface {
 	return dept, err
 }
 
-// lineDepartment resolves a line's department against its item.
-func lineDepartment(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, itemID uuid.UUID, requested *string) (string, error) {
+// lineDepartment resolves a line's department to the HR code to store: the
+// one the caller named (code or exact HR name), else the item's own. Either
+// goes through resolveDepartment, so an unknown or inactive department is
+// refused (400) while the HR copy is filled, and accepted as typed while it
+// is empty. When the line named none and the item's department is unknown the
+// error says so, since the fix is on the item.
+func lineDepartment(ctx context.Context, q deptQuerier, itemID uuid.UUID, requested *string) (string, error) {
 	if requested != nil {
-		return ResolveLineDepartment(requested, ""), nil
+		return resolveDepartment(ctx, q, *requested)
 	}
 	dept, err := itemDepartment(ctx, q, itemID)
 	if err != nil {
 		return "", err
 	}
-	return dept, nil
+	code, err := resolveDepartment(ctx, q, dept)
+	var unknown *UnknownDepartmentError
+	if errors.As(err, &unknown) {
+		unknown.FromItem = true
+	}
+	return code, err
 }

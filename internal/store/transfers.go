@@ -89,7 +89,10 @@ func (s *Store) CreateTransfer(ctx context.Context, in CreateTransferInput) (mod
 		}
 		toDept := fromDept
 		if line.ToDepartment != nil {
-			toDept = ResolveLineDepartment(line.ToDepartment, "")
+			toDept, err = resolveDepartment(ctx, tx, *line.ToDepartment)
+			if err != nil {
+				return tr, err
+			}
 		}
 		var tl models.TransferLine
 		err = tx.QueryRow(ctx, `

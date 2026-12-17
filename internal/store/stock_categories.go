@@ -75,11 +75,16 @@ func (s *Store) ResolveItemCategory(ctx context.Context, code, current string) (
 // ErrConflict.
 func (s *Store) CreateStockCategory(ctx context.Context, in models.StockCategory) (models.StockCategory, error) {
 	var c models.StockCategory
-	err := s.pool.QueryRow(ctx, `
+	// The default department is an HR department code (migration 044).
+	dept, err := resolveDepartment(ctx, s.pool, in.Department)
+	if err != nil {
+		return c, err
+	}
+	err = s.pool.QueryRow(ctx, `
 		INSERT INTO wh_stock_categories (code, name, material_class, tracking_mode, department, sort_order)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING `+stockCategoryColumns,
-		in.Code, in.Name, in.MaterialClass, in.TrackingMode, strings.TrimSpace(in.Department), in.SortOrder,
+		in.Code, in.Name, in.MaterialClass, in.TrackingMode, dept, in.SortOrder,
 	).Scan(stockCategoryDest(&c)...)
 	if isUniqueViolation(err) {
 		return c, fmt.Errorf("%w: a category with that code or name already exists", ErrConflict)
@@ -114,7 +119,11 @@ func (s *Store) UpdateStockCategory(ctx context.Context, code string, p StockCat
 		c.TrackingMode = *p.TrackingMode
 	}
 	if p.Department != nil {
-		c.Department = strings.TrimSpace(*p.Department)
+		dept, err := resolveChangedDepartment(ctx, s.pool, c.Department, *p.Department)
+		if err != nil {
+			return c, err
+		}
+		c.Department = dept
 	}
 	if p.Active != nil {
 		c.Active = *p.Active

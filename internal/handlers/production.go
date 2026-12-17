@@ -59,7 +59,7 @@ func (a *API) ProductionConsume(c *gin.Context) {
 				// The message names the department whose stock ran short.
 				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, result
 	})
@@ -112,7 +112,7 @@ func (a *API) ProductionOutput(c *gin.Context) {
 			Department:      departmentBody(body.Department),
 		})
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, result
 	})

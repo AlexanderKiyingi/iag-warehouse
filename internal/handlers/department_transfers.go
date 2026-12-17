@@ -97,7 +97,7 @@ func (a *API) ListDepartmentTransfers(c *gin.Context) {
 		}
 		itemID = &id
 	}
-	items, err := a.Store.ListDepartmentTransfers(c.Request.Context(), departmentQuery(c), itemID, 200)
+	items, err := a.Store.ListDepartmentTransfers(c.Request.Context(), a.departmentQuery(c), itemID, 200)
 	if err != nil {
 		storeErr(c, err)
 		return

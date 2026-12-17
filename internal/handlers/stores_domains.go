@@ -43,7 +43,7 @@ func (a *API) CreateThreshold(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		row, err := a.Store.CreateThreshold(c.Request.Context(), body)
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, row
 	})

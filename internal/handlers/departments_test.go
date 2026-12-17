@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestDepartmentQuery(t *testing.T) {
+func TestDepartmentParam(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cases := []struct {
 		url  string
@@ -24,7 +24,7 @@ func TestDepartmentQuery(t *testing.T) {
 	for _, tc := range cases {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("GET", tc.url, nil)
-		got := departmentQuery(c)
+		got := departmentParam(c)
 		if tc.nil_ {
 			if got != nil {
 				t.Errorf("%s: got %q, want no filter", tc.url, *got)

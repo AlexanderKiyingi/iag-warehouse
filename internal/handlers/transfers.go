@@ -84,7 +84,7 @@ func (a *API) CreateTransfer(c *gin.Context) {
 				// The message names the department whose stock ran short.
 				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, tr
 	})
@@ -194,7 +194,7 @@ func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 			adj, err = a.Store.CreateAdjustment(c.Request.Context(), in)
 		}
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, adj
 	})

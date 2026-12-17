@@ -1,6 +1,12 @@
 package consumer
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+
+	platformevents "github.com/alvor-technologies/iag-platform-go/events"
+)
 
 func TestUniqueTopics(t *testing.T) {
 	got := uniqueTopics("iag.commercial", "", "iag.commercial", "iag.production")
@@ -51,5 +57,21 @@ func TestDispatchOrderRefs(t *testing.T) {
 				t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 			}
 		}
+	}
+}
+
+func TestDepartmentEventWithoutCodeIsPermanent(t *testing.T) {
+	c := &Consumer{}
+	err := c.dispatch(context.Background(), "erp.department.updated", map[string]any{"name": "No code"})
+	var perm *platformevents.PermanentError
+	if !errors.As(err, &perm) {
+		t.Fatalf("an HR department event with no code must go to the DLQ, got %v", err)
+	}
+}
+
+func TestHRTopicIsConsumedOnceWhenSharedWithOperations(t *testing.T) {
+	got := uniqueTopics("iag.commercial", "iag.production", "iag.quality", "iag.operations", "iag.supply-chain", "iag.operations")
+	if len(got) != 5 {
+		t.Fatalf("got %v", got)
 	}
 }

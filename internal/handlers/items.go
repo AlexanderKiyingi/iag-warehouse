@@ -105,7 +105,7 @@ func (a *API) CreateItem(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		item, err := a.Store.CreateItemInCategory(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Department, body.Category, body.Attrs)
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, item
 	})
@@ -224,7 +224,7 @@ func (a *API) PatchItem(c *gin.Context) {
 // ?facility_code= narrows to one site, ?department= to one department's stock
 // ("General" for stock with no department).
 func (a *API) ItemStockSummary(c *gin.Context) {
-	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"), departmentQuery(c))
+	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"), a.departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -256,7 +256,7 @@ func (a *API) ItemBalances(c *gin.Context) {
 		badRequest(c, "invalid item id")
 		return
 	}
-	balances, err := a.Store.ListItemBalances(c.Request.Context(), id, departmentQuery(c))
+	balances, err := a.Store.ListItemBalances(c.Request.Context(), id, a.departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -272,7 +272,7 @@ func (a *API) LowStock(c *gin.Context) {
 		storeErr(c, err)
 		return
 	}
-	if dept := departmentQuery(c); dept != nil {
+	if dept := a.departmentQuery(c); dept != nil {
 		kept := items[:0]
 		for _, it := range items {
 			if it.Department == *dept {

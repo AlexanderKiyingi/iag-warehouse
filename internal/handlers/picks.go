@@ -55,7 +55,7 @@ func (a *API) CreatePickList(c *gin.Context) {
 			if errors.Is(err, store.ErrStockNotAvailable) {
 				return http.StatusUnprocessableEntity, gin.H{"error": "stock on QC hold or damaged"}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, pl
 	})
@@ -81,7 +81,7 @@ func (a *API) ConfirmPickList(c *gin.Context) {
 			if err == store.ErrStockNotAvailable {
 				return http.StatusUnprocessableEntity, gin.H{"error": "stock on QC hold or damaged"}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, pl
 	})
@@ -106,7 +106,7 @@ func (a *API) CancelPickList(c *gin.Context) {
 			case store.ErrConflict:
 				return http.StatusConflict, gin.H{"error": "a confirmed pick list cannot be cancelled"}
 			default:
-				return http.StatusInternalServerError, gin.H{"error": err.Error()}
+				return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 			}
 		}
 		return http.StatusOK, pl

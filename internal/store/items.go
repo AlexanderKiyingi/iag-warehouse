@@ -54,7 +54,12 @@ func (s *Store) CreateItem(ctx context.Context, sku, name, materialClass, tracki
 // caller has already checked the category and filled defaults from it.
 func (s *Store) CreateItemInCategory(ctx context.Context, sku, name, materialClass, trackingMode, uom string, minQty float64, maxQty *float64, department, category string, attrs map[string]any) (models.Item, error) {
 	var item models.Item
-	err := s.pool.QueryRow(ctx, itemWrite(`
+	// The item's department is an HR department code (migration 044).
+	department, err := resolveDepartment(ctx, s.pool, department)
+	if err != nil {
+		return item, err
+	}
+	err = s.pool.QueryRow(ctx, itemWrite(`
 		INSERT INTO wh_items (sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, category_code, attrs)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10)
 		RETURNING *`),
@@ -141,7 +146,13 @@ func (s *Store) UpdateItem(ctx context.Context, id uuid.UUID, in UpdateItemInput
 		item.MaxQty = in.MaxQty
 	}
 	if in.Department != nil {
-		item.Department = strings.TrimSpace(*in.Department)
+		// An HR department code. Only a changed value is checked, so saving
+		// an item whose department predates the HR copy still works.
+		dept, err := resolveChangedDepartment(ctx, s.pool, item.Department, *in.Department)
+		if err != nil {
+			return item, err
+		}
+		item.Department = dept
 	}
 	if in.Attrs != nil {
 		item.Attrs = in.Attrs

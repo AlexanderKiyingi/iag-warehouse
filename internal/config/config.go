@@ -40,7 +40,19 @@ type Config struct {
 	KafkaQualityTopic     string
 	KafkaSupplyChainTopic string
 	KafkaDLQTopic         string
-	EventBusEnabled       bool
+	// KafkaHRTopic is where HR (iag-erp) publishes erp.department.* events
+	// (KAFKA_HR_TOPIC, default iag.operations).
+	KafkaHRTopic    string
+	EventBusEnabled bool
+	// UpstreamERP is HR's base URL (UPSTREAM_ERP, e.g.
+	// http://iag-erp.railway.internal:8080), read with the service token for
+	// the department catch-up. Unset turns the catch-up off; departments then
+	// come from events only.
+	UpstreamERP string
+	// HRDepartmentSyncEvery is how often HR's full department list is pulled
+	// after the pull at boot (HR_DEPARTMENT_SYNC_EVERY, default 1h; "0" = at
+	// boot only).
+	HRDepartmentSyncEvery time.Duration
 	// RequireDisposalApproval gates asset disposal behind the tiered approval
 	// workflow: when true a disposal is created pending_approval and only retires
 	// the asset once its amount-band tiers have signed. Default false keeps
@@ -139,6 +151,9 @@ func Load() (*Config, error) {
 		KafkaQualityTopic:       getenv("KAFKA_QUALITY_TOPIC", "iag.quality"),
 		KafkaSupplyChainTopic:   getenv("KAFKA_SUPPLY_CHAIN_TOPIC", "iag.supply-chain"),
 		KafkaDLQTopic:           getenv("KAFKA_DLQ_TOPIC", "iag.warehouse.dlq"),
+		KafkaHRTopic:            getenv("KAFKA_HR_TOPIC", "iag.operations"),
+		UpstreamERP:             strings.TrimSpace(os.Getenv("UPSTREAM_ERP")),
+		HRDepartmentSyncEvery:   time.Hour,
 		EventBusEnabled:         strings.EqualFold(getenv("EVENT_BUS_ENABLED", "true"), "true"),
 		InventoryCostingEnabled: strings.EqualFold(os.Getenv("INVENTORY_COSTING_ENABLED"), "true"),
 		// Default on: only an explicit "false" disables Kafka auto production posts.
@@ -162,6 +177,18 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("LOW_STOCK_SCAN_EVERY must be at least 1h (each scan alerts the stores desk), got %s", d)
 		}
 		c.LowStockScanEvery = d
+	}
+
+	if v := strings.TrimSpace(os.Getenv("HR_DEPARTMENT_SYNC_EVERY")); v != "" {
+		if v == "0" {
+			c.HRDepartmentSyncEvery = 0
+		} else {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < time.Minute {
+				return nil, fmt.Errorf("HR_DEPARTMENT_SYNC_EVERY: %q must be a duration of at least 1m (e.g. 1h), or 0", v)
+			}
+			c.HRDepartmentSyncEvery = d
+		}
 	}
 
 	if c.DatabaseURL == "" {

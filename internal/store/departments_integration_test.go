@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -25,7 +26,11 @@ type deptFixture struct {
 func newDeptFixture(t *testing.T, s *Store, ctx context.Context) deptFixture {
 	t.Helper()
 	f := newFixture(t, s, ctx)
-	d := deptFixture{fixture: f, own: "Fleet-" + f.suffix, other: "Maint-" + f.suffix}
+	// Departments are HR codes (migration 044): register both in the copy so
+	// they resolve whether or not the copy held anything before.
+	d := deptFixture{fixture: f, own: strings.ToUpper("FLEET-" + f.suffix), other: strings.ToUpper("MAINT-" + f.suffix)}
+	addTestDepartment(t, s, ctx, d.own, "Fleet "+f.suffix)
+	addTestDepartment(t, s, ctx, d.other, "Maintenance "+f.suffix)
 	item, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{Department: deptPtr(d.own)})
 	if err != nil {
 		t.Fatalf("set item department: %v", err)
