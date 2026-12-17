@@ -284,8 +284,7 @@ func (s *Store) ListSparePartsByAsset(ctx context.Context, assetTag string) ([]m
 		assetType = "equipment"
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT i.id, i.sku, i.name, i.material_class, i.tracking_mode, i.uom, i.min_qty, i.max_qty, i.department, i.status, i.attrs, i.created_at, i.updated_at
-		FROM wh_items i
+		SELECT `+itemColumns+itemFrom+`
 		JOIN wh_spare_compat sc ON sc.item_id = i.id
 		WHERE sc.asset_type = $1 AND i.material_class = 'spare_part'
 		ORDER BY i.sku`, assetType)

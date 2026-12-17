@@ -142,7 +142,7 @@ func TestCreateItemStoresDepartment(t *testing.T) {
 	if item.Department != "Quality" {
 		t.Fatalf("department = %q, want %q", item.Department, "Quality")
 	}
-	list, err := s.ListItems(ctx, "consumable")
+	list, err := s.ListItems(ctx, "consumable", "")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

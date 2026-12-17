@@ -166,13 +166,14 @@ func (a *API) PatchBin(c *gin.Context) {
 		CapacityKg      *float64       `json:"capacity_kg"`
 		TemperatureBand *string        `json:"temperature_band"`
 		Status          *string        `json:"status"`
+		RackCode        *string        `json:"rack_code"` // nil leaves it, "" takes the bin out of its rack
 		Attrs           map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
 		return
 	}
-	b, err := a.Store.UpdateBin(c.Request.Context(), c.Param("code"), body.CapacityKg, body.TemperatureBand, body.Status, body.Attrs)
+	b, err := a.Store.UpdateBin(c.Request.Context(), c.Param("code"), body.CapacityKg, body.TemperatureBand, body.Status, body.RackCode, body.Attrs)
 	if err != nil {
 		storeErr(c, err)
 		return

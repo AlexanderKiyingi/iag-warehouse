@@ -30,7 +30,8 @@ func (a *API) ListItems(c *gin.Context) {
 		ok(c, gin.H{"items": []models.Item{item}})
 		return
 	}
-	items, err := a.Store.ListItems(c.Request.Context(), c.Query("material_class"))
+	category := strings.ToUpper(strings.TrimSpace(c.Query("category")))
+	items, err := a.Store.ListItems(c.Request.Context(), c.Query("material_class"), category)
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -48,6 +49,7 @@ func (a *API) CreateItem(c *gin.Context) {
 		MinQty        float64        `json:"min_qty"`
 		MaxQty        *float64       `json:"max_qty"`
 		Department    string         `json:"department"` // optional; "" = not set
+		Category      string         `json:"category"`   // optional stock category code
 		Attrs         map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
@@ -57,6 +59,19 @@ func (a *API) CreateItem(c *gin.Context) {
 	if body.SKU == "" || body.Name == "" {
 		badRequest(c, "sku and name are required")
 		return
+	}
+	// A stock category (migration 042) fills whatever of class, tracking and
+	// department the caller left empty. Without one, nothing changes: the
+	// defaults and checks below apply exactly as before.
+	body.Category = strings.TrimSpace(body.Category)
+	if body.Category != "" {
+		cat, err := a.Store.ResolveItemCategory(c.Request.Context(), body.Category, "")
+		if err != nil {
+			storeErr(c, err)
+			return
+		}
+		body.Category = cat.Code
+		models.ApplyCategoryDefaults(&body.MaterialClass, &body.TrackingMode, &body.Department, cat)
 	}
 	// tracking_mode had no default, which made creation impossible for any
 	// client without a field for it — and how an item is identified in the bin
@@ -88,7 +103,7 @@ func (a *API) CreateItem(c *gin.Context) {
 		body.UOM = "ea"
 	}
 	a.withIdempotency(c, func() (int, any) {
-		item, err := a.Store.CreateItem(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Department, body.Attrs)
+		item, err := a.Store.CreateItemInCategory(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Department, body.Category, body.Attrs)
 		if err != nil {
 			return http.StatusInternalServerError, gin.H{"error": err.Error()}
 		}
@@ -131,11 +146,27 @@ func (a *API) PatchItem(c *gin.Context) {
 		MinQty        *float64       `json:"min_qty"`
 		MaxQty        *float64       `json:"max_qty"`
 		Department    *string        `json:"department"` // nil leaves it, "" clears it
+		Category      *string        `json:"category"`   // nil leaves it, "" clears it
 		Attrs         map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
 		return
+	}
+	// A category change is checked here; unlike create, it fills no defaults,
+	// because the item's class and tracking are already set and may hold stock.
+	if body.Category != nil && strings.TrimSpace(*body.Category) != "" {
+		current, err := a.Store.GetItem(c.Request.Context(), id)
+		if err != nil {
+			storeErr(c, err)
+			return
+		}
+		cat, err := a.Store.ResolveItemCategory(c.Request.Context(), *body.Category, current.Category)
+		if err != nil {
+			storeErr(c, err)
+			return
+		}
+		body.Category = &cat.Code
 	}
 	if body.MaterialClass != nil && !validMaterialClass(*body.MaterialClass) {
 		badRequest(c, "material_class must be one of: "+strings.Join(models.MaterialClasses, ", "))
@@ -168,6 +199,7 @@ func (a *API) PatchItem(c *gin.Context) {
 		MinQty:        body.MinQty,
 		MaxQty:        body.MaxQty,
 		Department:    body.Department,
+		Category:      body.Category,
 		Attrs:         body.Attrs,
 	})
 	if err != nil {

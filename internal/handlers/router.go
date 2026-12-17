@@ -60,6 +60,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/zones/:code/bins", appmw.RequirePermission("warehouse.view_location"), api.ListBins)
 		v1.POST("/zones/:code/bins", appmw.RequirePermission("warehouse.add_location"), api.CreateBin)
 		v1.PATCH("/bins/:code", appmw.RequirePermission("warehouse.change_location"), api.PatchBin)
+		v1.GET("/zones/:code/racks", appmw.RequirePermission("warehouse.view_location"), api.ListRacks)
+		v1.POST("/zones/:code/racks", appmw.RequirePermission("warehouse.add_location"), api.CreateRack)
+		v1.PATCH("/racks/:code", appmw.RequirePermission("warehouse.change_location"), api.PatchRack)
+		v1.GET("/racks/:code/bins", appmw.RequirePermission("warehouse.view_location"), api.ListRackBins)
 		v1.GET("/bins/:code/stock", appmw.RequirePermission("warehouse.view_stock"), api.BinStock)
 
 		// view_item / view_stock and issue_consumable are reachable by peer
@@ -69,6 +73,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/items", appmw.RequirePermission("warehouse.add_item"), api.CreateItem)
 		v1.GET("/items/:id", appmw.RequireServiceOrPermission("warehouse.view_item"), api.GetItem)
 		v1.PATCH("/items/:id", appmw.RequirePermission("warehouse.change_item"), api.PatchItem)
+		v1.GET("/stock-categories", appmw.RequirePermission("warehouse.view_item"), api.ListStockCategories)
+		v1.POST("/stock-categories", appmw.RequirePermission("warehouse.change_item"), api.CreateStockCategory)
+		v1.PATCH("/stock-categories/:code", appmw.RequirePermission("warehouse.change_item"), api.PatchStockCategory)
 		// Retiring or blocking a part is a different decision from editing its
 		// description, so it is a different permission on a different route.
 		v1.PATCH("/items/:id/status", appmw.RequirePermission("warehouse.change_item_status"), api.SetItemStatus)
