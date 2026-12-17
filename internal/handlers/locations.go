@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -34,6 +35,10 @@ func (a *API) CreateFacility(c *gin.Context) {
 	}
 	if body.Status != "" && !models.ValidFacilityStatus(body.Status) {
 		badRequest(c, "status must be one of: "+strings.Join(models.FacilityStatuses, ", "))
+		return
+	}
+	if !models.ValidSiteType(body.SiteType) {
+		badRequest(c, "site_type must be one of: "+strings.Join(models.SiteTypes, ", "))
 		return
 	}
 	a.withIdempotency(c, func() (int, any) {
@@ -75,6 +80,10 @@ func (a *API) PatchFacility(c *gin.Context) {
 	}
 	if body.Status != nil && !models.ValidFacilityStatus(*body.Status) {
 		badRequest(c, "status must be one of: "+strings.Join(models.FacilityStatuses, ", "))
+		return
+	}
+	if body.SiteType != nil && !models.ValidSiteType(*body.SiteType) {
+		badRequest(c, "site_type must be one of: "+strings.Join(models.SiteTypes, ", "))
 		return
 	}
 	f, err := a.Store.UpdateFacility(c.Request.Context(), c.Param("code"), body.Name, body.SiteType, body.Address, body.Status, body.Attrs)
@@ -128,6 +137,7 @@ func (a *API) CreateBin(c *gin.Context) {
 		Code            string         `json:"code"`
 		CapacityKg      *float64       `json:"capacity_kg"`
 		TemperatureBand *string        `json:"temperature_band"`
+		RackCode        string         `json:"rack_code"` // optional; must be a rack in this zone
 		Attrs           map[string]any `json:"attrs"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil || body.Code == "" {
@@ -135,8 +145,11 @@ func (a *API) CreateBin(c *gin.Context) {
 		return
 	}
 	a.withIdempotency(c, func() (int, any) {
-		b, err := a.Store.CreateBin(c.Request.Context(), c.Param("code"), body.Code, body.CapacityKg, body.TemperatureBand, body.Attrs)
+		b, err := a.Store.CreateBinInRack(c.Request.Context(), c.Param("code"), body.Code, body.RackCode, body.CapacityKg, body.TemperatureBand, body.Attrs)
 		if err != nil {
+			if errors.Is(err, store.ErrInvalidArgument) || errors.Is(err, store.ErrNotFound) {
+				return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
+			}
 			return http.StatusInternalServerError, gin.H{"error": err.Error()}
 		}
 		return http.StatusCreated, b

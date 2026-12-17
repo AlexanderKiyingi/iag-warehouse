@@ -277,7 +277,7 @@ func (c *Consumer) handleMESCompleted(ctx context.Context, eventType string, dat
 	if sku == "" || binCode == "" || qty <= 0 {
 		return nil
 	}
-	items, err := c.store.ListItems(ctx, "finished_good")
+	items, err := c.store.ListItems(ctx, "finished_good", "")
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -152,12 +153,30 @@ func (s *Store) CreateZone(ctx context.Context, facilityCode, code, name, zoneTy
 	return z, err
 }
 
+// binColumns is the column list every bin read returns, in binDest order. The
+// facility, zone and rack codes come along so the bin's address can be built
+// (migration 042 added racks).
+const binColumns = `b.id, b.zone_id, b.code, b.capacity_kg, b.temperature_band, b.status, b.attrs, b.created_at, b.updated_at,
+	COALESCE(r.code, ''), f.code, z.code`
+
+const binFrom = ` FROM wh_bins b
+	JOIN wh_zones z ON z.id = b.zone_id
+	JOIN wh_facilities f ON f.id = z.facility_id
+	LEFT JOIN wh_racks r ON r.id = b.rack_id`
+
+func scanBin(row pgx.Row) (models.Bin, error) {
+	var b models.Bin
+	var facilityCode, zoneCode string
+	err := row.Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt,
+		&b.RackCode, &facilityCode, &zoneCode)
+	if err == nil {
+		b.Address = models.BinAddress(facilityCode, zoneCode, b.RackCode, b.Code)
+	}
+	return b, err
+}
+
 func (s *Store) ListBinsByZone(ctx context.Context, zoneCode string) ([]models.Bin, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT b.id, b.zone_id, b.code, b.capacity_kg, b.temperature_band, b.status, b.attrs, b.created_at, b.updated_at
-		FROM wh_bins b
-		JOIN wh_zones z ON z.id = b.zone_id
-		WHERE z.code = $1 ORDER BY b.code`, zoneCode)
+	rows, err := s.pool.Query(ctx, `SELECT `+binColumns+binFrom+` WHERE z.code = $1 ORDER BY r.code NULLS FIRST, b.code`, zoneCode)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +184,15 @@ func (s *Store) ListBinsByZone(ctx context.Context, zoneCode string) ([]models.B
 	return scanBins(rows)
 }
 
+// CreateBin keeps its old shape for callers that put the bin straight in the zone.
 func (s *Store) CreateBin(ctx context.Context, zoneCode, code string, capacityKg *float64, tempBand *string, attrs map[string]any) (models.Bin, error) {
+	return s.CreateBinInRack(ctx, zoneCode, code, "", capacityKg, tempBand, attrs)
+}
+
+// CreateBinInRack creates a bin in a zone, optionally in one of the zone's
+// racks (rackCode "" for none). A rack in another zone, a retired rack or an
+// unknown rack is ErrInvalidArgument.
+func (s *Store) CreateBinInRack(ctx context.Context, zoneCode, code, rackCode string, capacityKg *float64, tempBand *string, attrs map[string]any) (models.Bin, error) {
 	var zoneID uuid.UUID
 	err := s.pool.QueryRow(ctx, `SELECT id FROM wh_zones WHERE code = $1`, zoneCode).Scan(&zoneID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -174,22 +201,40 @@ func (s *Store) CreateBin(ctx context.Context, zoneCode, code string, capacityKg
 	if err != nil {
 		return models.Bin{}, err
 	}
-	var b models.Bin
+	var rackID *uuid.UUID
+	if rc := strings.TrimSpace(rackCode); rc != "" {
+		rack, err := s.rackRefByCode(ctx, rc)
+		if err != nil {
+			return models.Bin{}, err
+		}
+		if err := checkRackForBin(rack, zoneID, uuid.Nil); err != nil {
+			return models.Bin{}, err
+		}
+		rackID = &rack.ID
+	}
+	var id uuid.UUID
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO wh_bins (zone_id, code, capacity_kg, temperature_band, attrs)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, zone_id, code, capacity_kg, temperature_band, status, attrs, created_at, updated_at`,
-		zoneID, code, capacityKg, tempBand, attrsOrEmpty(attrs),
-	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt)
-	return b, err
+		INSERT INTO wh_bins (zone_id, code, capacity_kg, temperature_band, attrs, rack_id)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id`,
+		zoneID, code, capacityKg, tempBand, attrsOrEmpty(attrs), rackID,
+	).Scan(&id)
+	if err != nil {
+		return models.Bin{}, err
+	}
+	return s.getBinByID(ctx, id)
 }
 
-func (s *Store) UpdateBin(ctx context.Context, code string, capacityKg *float64, tempBand *string, status *string, attrs map[string]any) (models.Bin, error) {
+// UpdateBin patches a bin. rackCode nil leaves the rack, "" takes the bin out
+// of its rack, and a code moves it into that rack, which must be an active
+// rack in the bin's own zone.
+func (s *Store) UpdateBin(ctx context.Context, code string, capacityKg *float64, tempBand *string, status *string, rackCode *string, attrs map[string]any) (models.Bin, error) {
 	var b models.Bin
+	var rackID *uuid.UUID
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, zone_id, code, capacity_kg, temperature_band, status, attrs, created_at, updated_at
+		SELECT id, zone_id, code, capacity_kg, temperature_band, status, attrs, rack_id
 		FROM wh_bins WHERE code = $1`, code,
-	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt)
+	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &rackID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, ErrNotFound
 	}
@@ -208,26 +253,48 @@ func (s *Store) UpdateBin(ctx context.Context, code string, capacityKg *float64,
 	if attrs != nil {
 		b.Attrs = attrs
 	}
-	err = s.pool.QueryRow(ctx, `
-		UPDATE wh_bins SET capacity_kg = $2, temperature_band = $3, status = $4, attrs = $5, updated_at = NOW()
-		WHERE code = $1
-		RETURNING id, zone_id, code, capacity_kg, temperature_band, status, attrs, created_at, updated_at`,
-		code, b.CapacityKg, b.TemperatureBand, b.Status, b.Attrs,
-	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt)
-	return b, err
+	if rackCode != nil {
+		if rc := strings.TrimSpace(*rackCode); rc == "" {
+			rackID = nil
+		} else {
+			rack, err := s.rackRefByCode(ctx, rc)
+			if err != nil {
+				return b, err
+			}
+			current := uuid.Nil
+			if rackID != nil {
+				current = *rackID
+			}
+			if err := checkRackForBin(rack, b.ZoneID, current); err != nil {
+				return b, err
+			}
+			rackID = &rack.ID
+		}
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE wh_bins SET capacity_kg = $2, temperature_band = $3, status = $4, attrs = $5, rack_id = $6, updated_at = NOW()
+		WHERE id = $1`,
+		b.ID, b.CapacityKg, b.TemperatureBand, b.Status, b.Attrs, rackID)
+	if err != nil {
+		return b, err
+	}
+	return s.getBinByID(ctx, b.ID)
 }
 
 func (s *Store) GetBinByCode(ctx context.Context, binCode string) (models.Bin, uuid.UUID, error) {
-	var b models.Bin
-	var zoneID uuid.UUID
-	err := s.pool.QueryRow(ctx, `
-		SELECT b.id, b.zone_id, b.code, b.capacity_kg, b.temperature_band, b.status, b.attrs, b.created_at, b.updated_at
-		FROM wh_bins b WHERE b.code = $1`, binCode,
-	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt)
+	b, err := scanBin(s.pool.QueryRow(ctx, `SELECT `+binColumns+binFrom+` WHERE b.code = $1`, binCode))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, uuid.Nil, ErrNotFound
 	}
-	return b, zoneID, err
+	return b, b.ZoneID, err
+}
+
+func (s *Store) getBinByID(ctx context.Context, id uuid.UUID) (models.Bin, error) {
+	b, err := scanBin(s.pool.QueryRow(ctx, `SELECT `+binColumns+binFrom+` WHERE b.id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, ErrNotFound
+	}
+	return b, err
 }
 
 func (s *Store) ListBinStock(ctx context.Context, binCode string) ([]models.StockBalance, error) {
@@ -279,10 +346,10 @@ func scanZones(rows pgx.Rows) ([]models.Zone, error) {
 }
 
 func scanBins(rows pgx.Rows) ([]models.Bin, error) {
-	var out []models.Bin
+	out := []models.Bin{}
 	for rows.Next() {
-		var b models.Bin
-		if err := rows.Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt); err != nil {
+		b, err := scanBin(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, b)

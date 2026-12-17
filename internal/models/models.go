@@ -93,6 +93,11 @@ type Bin struct {
 	CapacityKg      *float64       `json:"capacity_kg,omitempty"`
 	TemperatureBand *string        `json:"temperature_band,omitempty"`
 	Status          string         `json:"status"`
+	// RackCode is the rack the bin sits in, "" when it sits straight in the
+	// zone. Address is "FAC / ZONE / RACK / BIN", leaving out the rack when
+	// there is none (migration 042).
+	RackCode string `json:"rack_code"`
+	Address  string `json:"address"`
 	Attrs           map[string]any `json:"attrs,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
@@ -108,7 +113,11 @@ type Item struct {
 	MinQty        float64        `json:"min_qty"`
 	MaxQty        *float64       `json:"max_qty,omitempty"`
 	Department    string         `json:"department"` // "Used by department"; "" = not set
-	Status        string         `json:"status"`
+	// Category is a wh_stock_categories code and CategoryName its name; both
+	// are "" for an item with no category (migration 042).
+	Category     string `json:"category"`
+	CategoryName string `json:"category_name"`
+	Status       string `json:"status"`
 	Attrs         map[string]any `json:"attrs,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`

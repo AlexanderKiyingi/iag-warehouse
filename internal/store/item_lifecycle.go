@@ -193,13 +193,12 @@ func (s *Store) SetItemStatus(ctx context.Context, id uuid.UUID, status string) 
 			ErrInvalidArgument, strings.Join(models.ItemStatuses, ", "))
 	}
 	var item models.Item
-	err := s.pool.QueryRow(ctx, `
+	err := s.pool.QueryRow(ctx, itemWrite(`
 		UPDATE wh_items SET status = $2, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at`,
+		RETURNING *`),
 		id, status,
-	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM,
-		&item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+	).Scan(itemDest(&item)...)
 	if err == pgx.ErrNoRows {
 		return item, ErrNotFound
 	}

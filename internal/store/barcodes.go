@@ -219,15 +219,3 @@ func (s *Store) hydrateScan(ctx context.Context, res models.ScanResult, entityID
 	}
 	return res, nil
 }
-
-func (s *Store) getBinByID(ctx context.Context, id uuid.UUID) (models.Bin, error) {
-	var b models.Bin
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, zone_id, code, capacity_kg, temperature_band, status, attrs, created_at, updated_at
-		FROM wh_bins WHERE id = $1`, id,
-	).Scan(&b.ID, &b.ZoneID, &b.Code, &b.CapacityKg, &b.TemperatureBand, &b.Status, &b.Attrs, &b.CreatedAt, &b.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return b, ErrNotFound
-	}
-	return b, err
-}
