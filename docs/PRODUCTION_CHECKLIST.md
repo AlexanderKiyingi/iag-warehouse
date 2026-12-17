@@ -23,7 +23,7 @@
 - [ ] Post receipt → balance updated → `warehouse.receipt.posted` on outbox
 - [ ] Procurement GRN Posted → draft receipt created (Kafka)
 - [ ] Pick confirm → `warehouse.pick.confirmed` emitted
-- [ ] Low-stock job: `go run ./cmd/jobs/lowstock`
+- [ ] Low-stock scan: set `LOW_STOCK_SCAN_EVERY=24h` on the service (runs inside the server, one replica at a time), or run `go run ./cmd/jobs/lowstock` from a scheduler
 
 ## Operations
 
