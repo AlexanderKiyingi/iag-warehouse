@@ -60,10 +60,11 @@ type Config struct {
 	AutoMESProductionPost bool
 	// BaseCurrency stamps the valuation figures on movement events. Default UGX.
 	BaseCurrency string
-	// LowStockScanEvery runs the low-stock scan inside the server on this
-	// interval (LOW_STOCK_SCAN_EVERY, e.g. "24h"). Unset or "0" = off. Each
-	// scan reports every low item to procurement and alerts the stores desk,
-	// so anything under an hour is refused.
+	// LowStockScanEvery is the default low-stock scan interval
+	// (LOW_STOCK_SCAN_EVERY, e.g. "24h"; unset or "0" = off). The interval
+	// saved in the Inventory app's Settings replaces it once set. Each scan
+	// reports every low item to procurement and alerts the stores desk, so
+	// anything under an hour is refused.
 	LowStockScanEvery time.Duration
 
 	// CountRequireSeparateApprover enforces segregation of duties on cycle

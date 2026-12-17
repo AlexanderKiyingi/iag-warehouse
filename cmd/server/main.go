@@ -77,11 +77,11 @@ func main() {
 		go pub.Run(ctx)
 	}
 
-	if cfg.LowStockScanEvery > 0 {
-		go lowstock.RunEvery(ctx, pool, cfg.LowStockScanEvery, func(c context.Context) (int, error) {
-			return lowstock.Scan(c, st, bus, outboxStore)
-		})
-	}
+	// Always running: the interval can be switched on from Settings at any
+	// time. LOW_STOCK_SCAN_EVERY is only the default until Settings sets one.
+	go lowstock.Run(ctx, pool, cfg.LowStockScanEvery, func(c context.Context) (int, error) {
+		return lowstock.Scan(c, st, bus, outboxStore)
+	})
 
 	var verifier *authclient.Verifier
 	if cfg.AuthMode == "jwt" {
