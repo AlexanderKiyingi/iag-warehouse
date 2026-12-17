@@ -5,8 +5,9 @@
 // "Low stock" alert to the stores desk.
 //
 // Nothing else in the warehouse emits that event, so unless a scan runs no
-// restock requisition is ever raised. The server runs Scan on a timer when
-// LOW_STOCK_SCAN_EVERY is set (see RunEvery); cmd/jobs/lowstock runs it once.
+// restock requisition is ever raised. The server runs Scan on the interval set
+// in the Inventory app's Settings, or LOW_STOCK_SCAN_EVERY when Settings has
+// none (see Run); cmd/jobs/lowstock runs it once.
 package lowstock
 
 import (
@@ -72,13 +73,19 @@ func Scan(ctx context.Context, st *store.Store, bus *events.Bus, ob *outbox.Stor
 // from scanning at the same moment (and so alerting the desk twice).
 const lockKey int64 = 0x5748_4c4f_5753_544b // "WHLOWSTK"
 
-// RunEvery scans once shortly after start and then every `every`, until ctx is
-// done. Each scan runs only on the replica that wins a Postgres advisory lock;
-// the others skip that round.
-func RunEvery(ctx context.Context, pool *pgxpool.Pool, every time.Duration, scan func(context.Context) (int, error)) {
-	log.Printf("low stock: scanning every %s", every)
+// tick is how often the server checks whether a scan is due. The interval
+// itself (hours) comes from Settings or the env default on every tick, so a
+// change in Settings takes effect without a restart.
+const tick = 5 * time.Minute
+
+// Run checks every few minutes whether a scan is due and runs it if so, until
+// ctx is done. A scan is due when the interval is on (Settings' every_hours,
+// else envDefault) and that long has passed since the last scan, which is kept
+// in the database so restarts and other replicas see it. Only the replica that
+// wins a Postgres advisory lock checks in a given round.
+func Run(ctx context.Context, pool *pgxpool.Pool, envDefault time.Duration, scan func(context.Context) (int, error)) {
 	// A short delay so a rolling deploy's boot isn't slowed and the old
-	// replica has gone before the first scan.
+	// replica has gone before the first check.
 	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	for {
@@ -87,33 +94,67 @@ func RunEvery(ctx context.Context, pool *pgxpool.Pool, every time.Duration, scan
 			return
 		case <-timer.C:
 		}
-		runLocked(ctx, pool, scan)
-		timer.Reset(every)
+		runIfDue(ctx, pool, envDefault, time.Now(), scan)
+		timer.Reset(tick)
 	}
 }
 
-func runLocked(ctx context.Context, pool *pgxpool.Pool, scan func(context.Context) (int, error)) {
+// Interval is the effective scan interval: Settings' every_hours when set,
+// otherwise the env default. Zero means off.
+func Interval(everyHours *int, envDefault time.Duration) time.Duration {
+	if everyHours != nil {
+		return time.Duration(*everyHours) * time.Hour
+	}
+	return envDefault
+}
+
+// Due reports whether a scan should run now.
+func Due(interval time.Duration, lastRun *time.Time, now time.Time) bool {
+	if interval <= 0 {
+		return false
+	}
+	return lastRun == nil || !now.Before(lastRun.Add(interval))
+}
+
+// runIfDue returns whether it scanned.
+func runIfDue(ctx context.Context, pool *pgxpool.Pool, envDefault time.Duration, now time.Time, scan func(context.Context) (int, error)) bool {
 	scanCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	tx, err := pool.Begin(scanCtx)
 	if err != nil {
 		log.Printf("low stock: begin: %v", err)
-		return
+		return false
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var got bool
 	if err := tx.QueryRow(scanCtx, `SELECT pg_try_advisory_xact_lock($1)`, lockKey).Scan(&got); err != nil {
 		log.Printf("low stock: lock: %v", err)
-		return
+		return false
 	}
 	if !got {
-		log.Printf("low stock: another replica is scanning; skipped")
-		return
+		return false // another replica is checking this round
+	}
+	var everyHours *int
+	var lastRun *time.Time
+	if err := tx.QueryRow(scanCtx, `SELECT every_hours, last_run_at FROM wh_low_stock_scan WHERE id`).Scan(&everyHours, &lastRun); err != nil {
+		log.Printf("low stock: read setting: %v", err)
+		return false
+	}
+	if !Due(Interval(everyHours, envDefault), lastRun, now) {
+		return false
 	}
 	n, err := scan(scanCtx)
 	if err != nil {
 		log.Printf("low stock: %v", err)
-		return
+		return false
+	}
+	if _, err := tx.Exec(scanCtx, `UPDATE wh_low_stock_scan SET last_run_at = $1, last_items = $2 WHERE id`, now, n); err != nil {
+		log.Printf("low stock: record run: %v", err)
+		return true
+	}
+	if err := tx.Commit(scanCtx); err != nil {
+		log.Printf("low stock: commit: %v", err)
 	}
 	log.Printf("low stock scan complete: %d items", n)
+	return true
 }
