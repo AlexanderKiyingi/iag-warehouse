@@ -23,6 +23,9 @@ type ReceiptLineInput struct {
 	LotKey          string
 	BatchBusinessID *string
 	UnitCost        float64 // purchase cost per unit (from PO/GRN); 0 = unpriced
+	// Department is whose stock the line receives (nil = the item's
+	// department; pointer to "" = General).
+	Department *string
 }
 
 type CreateReceiptInput struct {
@@ -107,6 +110,10 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 			unitCost = line.UnitCost / conv.Factor
 		}
 		lotKey, _ := normalizeKeys(line.LotKey, "")
+		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
+		if err != nil {
+			return receipt, err
+		}
 
 		binCode := line.BinCode
 		var ruleID *uuid.UUID
@@ -133,14 +140,14 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 		var rl models.ReceiptLine
 		err = tx.QueryRow(ctx, `
 			INSERT INTO wh_receipt_lines (receipt_id, item_id, qty, uom, bin_id, lot_key, batch_business_id,
-				unit_cost, entered_qty, entered_uom, uom_factor, putaway_rule_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				unit_cost, entered_qty, entered_uom, uom_factor, putaway_rule_id, department)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			RETURNING id, receipt_id, item_id, qty, uom, bin_id, lot_key, batch_business_id,
-				entered_qty, entered_uom, uom_factor, putaway_rule_id`,
+				entered_qty, entered_uom, uom_factor, putaway_rule_id, department`,
 			receipt.ID, line.ItemID, conv.BaseQty, conv.BaseUOM, bin.ID, lotKey, line.BatchBusinessID,
-			unitCost, conv.EnteredQty, conv.EnteredUOM, conv.Factor, ruleID,
+			unitCost, conv.EnteredQty, conv.EnteredUOM, conv.Factor, ruleID, dept,
 		).Scan(&rl.ID, &rl.ReceiptID, &rl.ItemID, &rl.Qty, &rl.UOM, &rl.BinID, &rl.LotKey, &rl.BatchBusinessID,
-			&rl.EnteredQty, &rl.EnteredUOM, &rl.UOMFactor, &rl.PutawayRuleID)
+			&rl.EnteredQty, &rl.EnteredUOM, &rl.UOMFactor, &rl.PutawayRuleID, &rl.Department)
 		if err != nil {
 			return receipt, err
 		}
@@ -188,7 +195,7 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT rl.id, rl.receipt_id, rl.item_id, rl.qty, rl.uom, rl.bin_id, rl.lot_key, rl.batch_business_id,
-			rl.entered_qty, rl.entered_uom, rl.uom_factor, rl.putaway_rule_id, b.code
+			rl.entered_qty, rl.entered_uom, rl.uom_factor, rl.putaway_rule_id, b.code, rl.department
 		FROM wh_receipt_lines rl
 		JOIN wh_bins b ON b.id = rl.bin_id
 		WHERE rl.receipt_id = $1`, id)
@@ -200,7 +207,7 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 		var line models.ReceiptLine
 		if err := rows.Scan(&line.ID, &line.ReceiptID, &line.ItemID, &line.Qty, &line.UOM, &line.BinID,
 			&line.LotKey, &line.BatchBusinessID, &line.EnteredQty, &line.EnteredUOM, &line.UOMFactor,
-			&line.PutawayRuleID, &line.BinCode); err != nil {
+			&line.PutawayRuleID, &line.BinCode, &line.Department); err != nil {
 			return r, err
 		}
 		r.Lines = append(r.Lines, line)
@@ -241,7 +248,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT rl.item_id, rl.qty, rl.bin_id, rl.lot_key, rl.batch_business_id, i.sku, rl.unit_cost
+		SELECT rl.item_id, rl.qty, rl.bin_id, rl.lot_key, rl.batch_business_id, i.sku, rl.unit_cost, rl.department
 		FROM wh_receipt_lines rl
 		JOIN wh_items i ON i.id = rl.item_id
 		WHERE rl.receipt_id = $1`, receiptID)
@@ -256,11 +263,12 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		batchID  *string
 		sku      string
 		unitCost float64
+		dept     string
 	}
 	var lines []lineRow
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.batchID, &l.sku, &l.unitCost); err != nil {
+		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.batchID, &l.sku, &l.unitCost, &l.dept); err != nil {
 			rows.Close()
 			return models.Receipt{}, err
 		}
@@ -282,7 +290,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		if err != nil {
 			return models.Receipt{}, err
 		}
-		if err := s.adjustBalanceTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, serialKey}, l.qty, models.StatusAvailable); err != nil {
+		if err := s.adjustBalanceTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, serialKey, l.dept}, l.qty, models.StatusAvailable); err != nil {
 			return models.Receipt{}, err
 		}
 		movID, err := s.insertMovementTx(ctx, tx, movementInput{
@@ -296,6 +304,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 			RefID:           &receiptID,
 			BatchBusinessID: l.batchID,
 			ActorID:         actorID,
+			Department:      l.dept,
 		})
 		if err != nil {
 			return models.Receipt{}, err
@@ -304,10 +313,11 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 			return models.Receipt{}, err
 		}
 		eventLines = append(eventLines, map[string]any{
-			"item_id": l.itemID.String(),
-			"sku":     l.sku,
-			"qty":     l.qty,
-			"lot_key": lotKey,
+			"item_id":    l.itemID.String(),
+			"sku":        l.sku,
+			"qty":        l.qty,
+			"lot_key":    lotKey,
+			"department": l.dept,
 		})
 	}
 

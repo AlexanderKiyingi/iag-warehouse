@@ -157,7 +157,7 @@ func (a *API) CreateBin(c *gin.Context) {
 }
 
 func (a *API) BinStock(c *gin.Context) {
-	items, err := a.Store.ListBinStock(c.Request.Context(), c.Param("code"))
+	items, err := a.Store.ListBinStock(c.Request.Context(), c.Param("code"), departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return

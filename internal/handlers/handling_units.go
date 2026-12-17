@@ -64,6 +64,9 @@ type huContentBody struct {
 	SerialKey string  `json:"serial_key"`
 	Qty       float64 `json:"qty"`
 	UOM       string  `json:"uom"`
+	// Department is whose stock goes on (or comes off) the plate: empty for
+	// the item's department, "General" for stock with no department.
+	Department string `json:"department"`
 }
 
 func (a *API) LoadHandlingUnit(c *gin.Context) {
@@ -98,9 +101,9 @@ func (a *API) huContentHandler(c *gin.Context, load bool) {
 
 	var out any
 	if load {
-		out, err = a.Store.AddToHandlingUnit(c.Request.Context(), hu.ID, itemID, body.LotKey, body.SerialKey, conv.BaseQty)
+		out, err = a.Store.AddToHandlingUnit(c.Request.Context(), hu.ID, itemID, body.LotKey, body.SerialKey, departmentBody(body.Department), conv.BaseQty)
 	} else {
-		out, err = a.Store.RemoveFromHandlingUnit(c.Request.Context(), hu.ID, itemID, body.LotKey, body.SerialKey, conv.BaseQty)
+		out, err = a.Store.RemoveFromHandlingUnit(c.Request.Context(), hu.ID, itemID, body.LotKey, body.SerialKey, departmentBody(body.Department), conv.BaseQty)
 	}
 	if err != nil {
 		storeErr(c, err)

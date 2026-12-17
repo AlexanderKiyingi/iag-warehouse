@@ -28,7 +28,7 @@ func TestListReservationsProjectsOpenPickLines(t *testing.T) {
 		t.Fatalf("create pick list: %v", err)
 	}
 
-	rows, err := s.ListReservations(ctx, "", orderRef, nil, "", 0)
+	rows, err := s.ListReservations(ctx, "", orderRef, nil, "", nil, 0)
 	if err != nil {
 		t.Fatalf("list reservations: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestListReservationsReportsUnpickedRemainder(t *testing.T) {
 		t.Fatalf("set picked_qty: %v", err)
 	}
 
-	rows, err := s.ListReservations(ctx, "", orderRef, nil, "", 0)
+	rows, err := s.ListReservations(ctx, "", orderRef, nil, "", nil, 0)
 	if err != nil {
 		t.Fatalf("list reservations: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestListReservationsExcludesReleasedAndConsumedPicks(t *testing.T) {
 	// A cancelled pick released its reservation and a confirmed one consumed it;
 	// neither still holds stock, so neither is an allocation any more.
 	for _, ref := range []string{cancelledRef, confirmedRef} {
-		rows, err := s.ListReservations(ctx, "", ref, nil, "", 0)
+		rows, err := s.ListReservations(ctx, "", ref, nil, "", nil, 0)
 		if err != nil {
 			t.Fatalf("list reservations (%s): %v", ref, err)
 		}
@@ -150,7 +150,7 @@ func TestListReservationsExcludesReleasedAndConsumedPicks(t *testing.T) {
 	}
 
 	// ...but an explicit status filter still reaches them, for history views.
-	rows, err := s.ListReservations(ctx, "cancelled", cancelledRef, nil, "", 0)
+	rows, err := s.ListReservations(ctx, "cancelled", cancelledRef, nil, "", nil, 0)
 	if err != nil {
 		t.Fatalf("list cancelled: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestListReservationsFiltersByItemAndFacility(t *testing.T) {
 		t.Fatalf("pick B: %v", err)
 	}
 
-	byItem, err := s.ListReservations(ctx, "", "", &f.item.ID, "", 0)
+	byItem, err := s.ListReservations(ctx, "", "", &f.item.ID, "", nil, 0)
 	if err != nil {
 		t.Fatalf("filter by item: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestListReservationsFiltersByItemAndFacility(t *testing.T) {
 		t.Errorf("item filter: want 1 row, got %d", len(byItem))
 	}
 
-	byFacility, err := s.ListReservations(ctx, "", "", nil, other.facility.Code, 0)
+	byFacility, err := s.ListReservations(ctx, "", "", nil, other.facility.Code, nil, 0)
 	if err != nil {
 		t.Fatalf("filter by facility: %v", err)
 	}

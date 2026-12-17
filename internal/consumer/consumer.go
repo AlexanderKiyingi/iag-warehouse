@@ -173,6 +173,10 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil)
 		return err
 	}
+	// The receiving department, when procurement sends one (the
+	// requisition's department). A line's own department wins; with neither,
+	// each line takes its item's department.
+	grnDept := firstStrField(data, "department", "dept", "requisition_department")
 	var lines []store.ReceiptLineInput
 	// Lines that cannot be tied to an item. These used to be skipped with no
 	// trace: a delivery for a mistyped or renamed SKU vanished from the
@@ -234,9 +238,14 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		// entry: while it did, a priced receipt double-counted the delivery
 		// against GR/IR. Absent on emitters predating the field → unpriced, and
 		// the weighted-average engine leaves the item's cost alone.
+		lineDept := firstStrField(m, "department", "dept", "requisition_department")
+		if lineDept == "" {
+			lineDept = grnDept
+		}
 		lines = append(lines, store.ReceiptLineInput{
 			ItemID: itemID, Qty: qty, UOM: uom, BinCode: binCode, LotKey: lotKey, BatchBusinessID: batchID,
-			UnitCost: numField(m, "unit_price"),
+			UnitCost:   numField(m, "unit_price"),
+			Department: store.ParseDepartmentParam(lineDept),
 		})
 	}
 	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched)
@@ -538,4 +547,14 @@ func uniqueTopics(parts ...string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// firstStrField is the first of keys holding a non-blank string.
+func firstStrField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := strField(m, k); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

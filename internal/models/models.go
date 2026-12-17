@@ -40,6 +40,9 @@ const (
 	MovementAssetCheckout     = "asset_checkout"
 	MovementAssetDispose      = "asset_dispose"
 	MovementPick              = "pick"
+	// MovementDepartmentTransfer moves stock from one department to another
+	// in place (same bin, lot and serial). Migration 043.
+	MovementDepartmentTransfer = "department_transfer"
 )
 
 // Facility site states. A site is either open for business or it is not; there
@@ -182,6 +185,19 @@ type ItemStockSummary struct {
 	Available float64    `json:"available"`
 	BinCount  int        `json:"bin_count"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	// Department is set when the summary was filtered by ?department= ("" is
+	// General). Departments breaks the totals down by department either way.
+	Department  *string              `json:"department,omitempty"`
+	Departments []DepartmentStockQty `json:"departments"`
+}
+
+// DepartmentStockQty is one department's share of an item's stock. Department
+// "" is General (no department) stock.
+type DepartmentStockQty struct {
+	Department string  `json:"department"`
+	Qty        float64 `json:"qty"`
+	Reserved   float64 `json:"reserved"`
+	Available  float64 `json:"available"`
 }
 
 type StockBalance struct {
@@ -190,6 +206,8 @@ type StockBalance struct {
 	BinID     uuid.UUID `json:"bin_id"`
 	LotKey    string    `json:"lot_key"`
 	SerialKey string    `json:"serial_key"`
+	// Department is whose stock this is; "" is General (no department).
+	Department string    `json:"department"`
 	Qty       float64   `json:"qty"`
 	Reserved  float64   `json:"reserved"`
 	Available float64   `json:"available"`
@@ -239,6 +257,8 @@ type ReceiptLine struct {
 	BinCode         string         `json:"bin_code,omitempty"`
 	LotKey          string         `json:"lot_key"`
 	BatchBusinessID *string        `json:"batch_business_id,omitempty"`
+	// Department is whose stock the line puts away; "" is General.
+	Department      string         `json:"department"`
 	Attrs           map[string]any `json:"attrs,omitempty"`
 }
 
@@ -277,6 +297,9 @@ type IssueLine struct {
 	BinCode    string         `json:"bin_code,omitempty"`
 	LotKey     string         `json:"lot_key"`
 	SerialKey  string         `json:"serial_key"`
+	// Department is whose stock the line draws (its own first, then General);
+	// "" is General only. Not the issue's department, which records who took it.
+	Department string         `json:"department"`
 	Attrs      map[string]any `json:"attrs,omitempty"`
 }
 
@@ -320,7 +343,11 @@ type TransferLine struct {
 	ToBinID    uuid.UUID      `json:"to_bin_id"`
 	LotKey     string         `json:"lot_key"`
 	SerialKey  string         `json:"serial_key"`
-	Attrs      map[string]any `json:"attrs,omitempty"`
+	// Department is whose stock leaves the source bin; ToDepartment is whose
+	// it is in the destination bin (the same unless the caller changed it).
+	Department   string         `json:"department"`
+	ToDepartment string         `json:"to_department"`
+	Attrs        map[string]any `json:"attrs,omitempty"`
 }
 
 type Asset struct {
@@ -376,6 +403,9 @@ type PickLine struct {
 	Qty        float64        `json:"qty"`
 	BinID      uuid.UUID      `json:"bin_id"`
 	LotKey     string         `json:"lot_key"`
+	// Department is whose stock the line reserved. A request line that needed
+	// General stock to cover it is split into one line per department.
+	Department string         `json:"department"`
 	PickedQty  float64        `json:"picked_qty"`
 	// PickedSet distinguishes "nobody has been to this line yet" from "the picker
 	// went and found none" — both of which read zero on PickedQty alone.
@@ -397,6 +427,8 @@ type Adjustment struct {
 	BinID     uuid.UUID  `json:"bin_id"`
 	LotKey    string     `json:"lot_key"`
 	SerialKey string     `json:"serial_key"`
+	// Department is whose stock was adjusted; "" is General.
+	Department string    `json:"department"`
 	QtyBefore float64    `json:"qty_before"`
 	QtyAfter  float64    `json:"qty_after"`
 	Reason    *string    `json:"reason,omitempty"`
@@ -457,6 +489,11 @@ type Movement struct {
 	Qty             float64        `json:"qty"`
 	LotKey          string         `json:"lot_key"`
 	SerialKey       string         `json:"serial_key"`
+	// Department is whose stock moved ("" = General, and every movement
+	// posted before migration 043). ToDepartment is whose stock it became, for
+	// transfer and department_transfer movements; other movements leave it "".
+	Department      string         `json:"department"`
+	ToDepartment    string         `json:"to_department"`
 	RefType         *string        `json:"ref_type,omitempty"`
 	RefID           *uuid.UUID     `json:"ref_id,omitempty"`
 	BatchBusinessID *string        `json:"batch_business_id,omitempty"`
@@ -464,6 +501,26 @@ type Movement struct {
 	OccurredAt      time.Time      `json:"occurred_at"`
 	Attrs           map[string]any `json:"attrs,omitempty"`
 	CreatedAt       time.Time      `json:"created_at"`
+}
+
+// DepartmentTransfer is one department_transfer movement as the list endpoint
+// returns it: a read model over wh_movements, not a table of its own.
+type DepartmentTransfer struct {
+	ID             uuid.UUID  `json:"id"`
+	ItemID         uuid.UUID  `json:"item_id"`
+	SKU            string     `json:"sku"`
+	ItemName       string     `json:"item_name"`
+	UOM            string     `json:"uom"`
+	BinID          uuid.UUID  `json:"bin_id"`
+	BinCode        string     `json:"bin_code"`
+	LotKey         string     `json:"lot_key"`
+	SerialKey      string     `json:"serial_key"`
+	FromDepartment string     `json:"from_department"`
+	ToDepartment   string     `json:"to_department"`
+	Qty            float64    `json:"qty"`
+	Reason         string     `json:"reason"`
+	ActorID        *uuid.UUID `json:"actor_id,omitempty"`
+	OccurredAt     time.Time  `json:"occurred_at"`
 }
 
 func NormalizeLotKey(k string) string {
@@ -512,6 +569,7 @@ type StockReservation struct {
 	PickedQty    float64   `json:"picked_qty"`
 	ReservedQty  float64   `json:"reserved_qty"`
 	LotKey       string    `json:"lot_key"`
+	Department   string    `json:"department"`
 	BinCode      string    `json:"bin_code"`
 	FacilityCode string    `json:"facility_code"`
 	FacilityName string    `json:"facility_name"`

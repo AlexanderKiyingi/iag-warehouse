@@ -395,13 +395,13 @@ func TestHandlingUnitCannotOverclaimBinStock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hu B: %v", err)
 	}
-	if _, err := s.AddToHandlingUnit(ctx, huA.ID, f.item.ID, "", "", 80); err != nil {
+	if _, err := s.AddToHandlingUnit(ctx, huA.ID, f.item.ID, "", "", nil, 80); err != nil {
 		t.Fatalf("load A: %v", err)
 	}
-	if _, err := s.AddToHandlingUnit(ctx, huB.ID, f.item.ID, "", "", 40); err == nil {
+	if _, err := s.AddToHandlingUnit(ctx, huB.ID, f.item.ID, "", "", nil, 40); err == nil {
 		t.Error("expected the second plate to be refused: only 20 kg is uncontainerised")
 	}
-	if _, err := s.AddToHandlingUnit(ctx, huB.ID, f.item.ID, "", "", 20); err != nil {
+	if _, err := s.AddToHandlingUnit(ctx, huB.ID, f.item.ID, "", "", nil, 20); err != nil {
 		t.Fatalf("the remaining 20 kg should load: %v", err)
 	}
 }
@@ -417,7 +417,7 @@ func TestHandlingUnitMoveRelocatesContents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hu: %v", err)
 	}
-	if _, err := s.AddToHandlingUnit(ctx, hu.ID, f.item.ID, "", "", 60); err != nil {
+	if _, err := s.AddToHandlingUnit(ctx, hu.ID, f.item.ID, "", "", nil, 60); err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	if _, err := s.MoveHandlingUnit(ctx, hu.ID, f.pickBin.Code, nil); err != nil {

@@ -165,14 +165,19 @@ func (s *Store) UpdateItem(ctx context.Context, id uuid.UUID, in UpdateItemInput
 	return item, err
 }
 
-func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID) ([]models.StockBalance, error) {
+// ListItemBalances is one item's stock, one row per (bin, lot, serial,
+// department). department filters to one department ("" = General); nil
+// returns every department.
+func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID, department *string) ([]models.StockBalance, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT b.id, b.item_id, b.bin_id, b.lot_key, b.serial_key, b.qty, b.reserved, b.status, b.updated_at, i.sku, bn.code
+		SELECT b.id, b.item_id, b.bin_id, b.lot_key, b.serial_key, b.qty, b.reserved, b.status, b.updated_at, i.sku, bn.code,
+		       b.department
 		FROM wh_stock_balances b
 		JOIN wh_items i ON i.id = b.item_id
 		JOIN wh_bins bn ON bn.id = b.bin_id
 		WHERE b.item_id = $1 AND b.qty > 0
-		ORDER BY bn.code`, itemID)
+		  AND ($2::text IS NULL OR b.department = $2)
+		ORDER BY bn.code, b.department`, itemID, department)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +185,8 @@ func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID) ([]model
 	var out []models.StockBalance
 	for rows.Next() {
 		var bal models.StockBalance
-		if err := rows.Scan(&bal.ID, &bal.ItemID, &bal.BinID, &bal.LotKey, &bal.SerialKey, &bal.Qty, &bal.Reserved, &bal.Status, &bal.UpdatedAt, &bal.ItemSKU, &bal.BinCode); err != nil {
+		if err := rows.Scan(&bal.ID, &bal.ItemID, &bal.BinID, &bal.LotKey, &bal.SerialKey, &bal.Qty, &bal.Reserved, &bal.Status, &bal.UpdatedAt, &bal.ItemSKU, &bal.BinCode,
+			&bal.Department); err != nil {
 			return nil, err
 		}
 		bal.Available = bal.Qty - bal.Reserved

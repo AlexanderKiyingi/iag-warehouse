@@ -209,6 +209,9 @@ func (a *API) ScanMove(c *gin.Context) {
 		SerialKey   string  `json:"serial_key"`
 		Qty         float64 `json:"qty"`
 		UOM         string  `json:"uom"`
+		// Department is whose stock moves (empty = the item's department,
+		// "General" = stock with no department); it keeps its department.
+		Department string `json:"department"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -246,6 +249,7 @@ func (a *API) ScanMove(c *gin.Context) {
 				ToBinCode:   body.ToBinCode,
 				LotKey:      body.LotKey,
 				SerialKey:   body.SerialKey,
+				Department:  departmentBody(body.Department),
 			}},
 		})
 		if terr != nil {

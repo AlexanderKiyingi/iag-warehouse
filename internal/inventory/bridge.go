@@ -53,6 +53,13 @@ type MovementPayload struct {
 	// changes who accounts for it. Empty means "no upstream document" and the
 	// movement is accounted for here, as it always was.
 	SourceDocType string `json:"source_doc_type,omitempty"`
+
+	// Department is whose stock moved: a department name, or "" for General
+	// (no department) stock and for movements posted before migration 043.
+	// ToDepartment is whose stock it became, on transfer and
+	// department_transfer movements; empty on every other kind.
+	Department   string `json:"department"`
+	ToDepartment string `json:"to_department"`
 }
 
 // SourceDocProcurementGRN marks a movement raised by a procurement goods-receipt

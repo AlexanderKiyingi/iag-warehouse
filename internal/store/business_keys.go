@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -47,36 +48,62 @@ func (s *Store) DefaultBinCodeForFacility(ctx context.Context, facilityCode stri
 // catalogued item that has never been stocked is a real answer to "how much is
 // on hand", and dropping it would make the summary silently disagree with the
 // item list it is joined onto in the client.
-func (s *Store) ListStockSummary(ctx context.Context, facilityCode string) ([]models.ItemStockSummary, error) {
+//
+// department narrows every figure to one department's stock ("" = General);
+// nil sums all departments. Either way each row carries Departments, the
+// per-department breakdown of what it counted.
+func (s *Store) ListStockSummary(ctx context.Context, facilityCode string, department *string) ([]models.ItemStockSummary, error) {
 	facility := strings.TrimSpace(facilityCode)
 
-	// The balances subquery is filtered by facility rather than the outer join,
-	// so an item with no stock *at that facility* still reports zero instead of
-	// dropping out of the list.
+	// The balances subqueries are filtered by facility (and department) rather
+	// than the outer join, so an item with no stock *there* still reports zero
+	// instead of dropping out of the list.
+	from := `
+			FROM wh_stock_balances sb`
+	var args []any
+	var where []string
+	if facility != "" {
+		from += `
+			JOIN wh_bins bn ON bn.id = sb.bin_id
+			JOIN wh_zones z ON z.id = bn.zone_id
+			JOIN wh_facilities f ON f.id = z.facility_id`
+		args = append(args, facility)
+		where = append(where, "f.code = $"+strconv.Itoa(len(args)))
+	}
+	if department != nil {
+		args = append(args, *department)
+		where = append(where, "sb.department = $"+strconv.Itoa(len(args)))
+	}
+	if len(where) > 0 {
+		from += `
+			WHERE ` + strings.Join(where, " AND ")
+	}
 	query := `
 		SELECT i.id, i.sku, i.name, i.uom,
 		       COALESCE(b.qty, 0), COALESCE(b.reserved, 0), COALESCE(b.bin_count, 0),
-		       b.updated_at
+		       b.updated_at, COALESCE(bd.departments, '[]'::jsonb)
 		FROM wh_items i
 		LEFT JOIN (
 			SELECT sb.item_id,
 			       SUM(sb.qty) AS qty,
 			       SUM(sb.reserved) AS reserved,
 			       COUNT(DISTINCT sb.bin_id) AS bin_count,
-			       MAX(sb.updated_at) AS updated_at
-			FROM wh_stock_balances sb`
-	var args []any
-	if facility != "" {
-		query += `
-			JOIN wh_bins bn ON bn.id = sb.bin_id
-			JOIN wh_zones z ON z.id = bn.zone_id
-			JOIN wh_facilities f ON f.id = z.facility_id
-			WHERE f.code = $1`
-		args = append(args, facility)
-	}
-	query += `
+			       MAX(sb.updated_at) AS updated_at` + from + `
 			GROUP BY sb.item_id
 		) b ON b.item_id = i.id
+		LEFT JOIN (
+			SELECT d.item_id,
+			       jsonb_agg(jsonb_build_object(
+			           'department', d.department,
+			           'qty', d.qty,
+			           'reserved', d.reserved,
+			           'available', d.qty - d.reserved) ORDER BY d.department) AS departments
+			FROM (
+				SELECT sb.item_id, sb.department, SUM(sb.qty) AS qty, SUM(sb.reserved) AS reserved` + from + `
+				GROUP BY sb.item_id, sb.department
+			) d
+			GROUP BY d.item_id
+		) bd ON bd.item_id = i.id
 		ORDER BY i.sku`
 
 	rows, err := s.pool.Query(ctx, query, args...)
@@ -89,10 +116,14 @@ func (s *Store) ListStockSummary(ctx context.Context, facilityCode string) ([]mo
 	for rows.Next() {
 		var row models.ItemStockSummary
 		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.UOM,
-			&row.Qty, &row.Reserved, &row.BinCount, &row.UpdatedAt); err != nil {
+			&row.Qty, &row.Reserved, &row.BinCount, &row.UpdatedAt, &row.Departments); err != nil {
 			return nil, err
 		}
+		if row.Departments == nil {
+			row.Departments = []models.DepartmentStockQty{}
+		}
 		row.Available = row.Qty - row.Reserved
+		row.Department = department
 		out = append(out, row)
 	}
 	return out, rows.Err()

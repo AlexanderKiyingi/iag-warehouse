@@ -113,7 +113,7 @@ func (s *Store) DeleteReplenLevel(ctx context.Context, id uuid.UUID) error {
 
 const replenTaskCols = `t.id, t.item_id, t.from_bin_id, t.to_bin_id, t.lot_key, t.qty, t.moved_qty, t.status,
 	t.trigger, t.level_id, t.notes, t.created_by, t.completed_by, t.created_at, t.completed_at,
-	i.sku, i.name, fb.code, tb.code`
+	i.sku, i.name, fb.code, tb.code, t.department`
 
 const replenTaskFrom = `
 	FROM wh_replen_tasks t
@@ -125,7 +125,7 @@ func scanReplenTask(row pgx.Row) (models.ReplenTask, error) {
 	var t models.ReplenTask
 	err := row.Scan(&t.ID, &t.ItemID, &t.FromBinID, &t.ToBinID, &t.LotKey, &t.Qty, &t.MovedQty, &t.Status,
 		&t.Trigger, &t.LevelID, &t.Notes, &t.CreatedBy, &t.CompletedBy, &t.CreatedAt, &t.CompletedAt,
-		&t.ItemSKU, &t.ItemName, &t.FromBinCode, &t.ToBinCode)
+		&t.ItemSKU, &t.ItemName, &t.FromBinCode, &t.ToBinCode, &t.Department)
 	return t, err
 }
 
@@ -176,6 +176,10 @@ type ReplenTaskInput struct {
 	LevelID   *uuid.UUID
 	Notes     *string
 	CreatedBy *uuid.UUID
+	// Department is whose stock the task moves (nil = the item's department;
+	// pointer to "" = General). It stays that department's in the destination
+	// bin, as with any bin transfer.
+	Department *string
 }
 
 // CreateReplenTask raises one move instruction and reserves the stock it will
@@ -200,15 +204,19 @@ func (s *Store) CreateReplenTask(ctx context.Context, in ReplenTaskInput) (model
 	defer tx.Rollback(ctx)
 
 	lotKey, _ := normalizeKeys(in.LotKey, "")
-	if err := s.reserveBalanceTx(ctx, tx, balanceKey{in.ItemID, in.FromBinID, lotKey, ""}, in.Qty); err != nil {
+	dept, err := lineDepartment(ctx, tx, in.ItemID, in.Department)
+	if err != nil {
+		return models.ReplenTask{}, err
+	}
+	if err := s.reserveBalanceTx(ctx, tx, balanceKey{in.ItemID, in.FromBinID, lotKey, "", dept}, in.Qty); err != nil {
 		return models.ReplenTask{}, err
 	}
 
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, `
-		INSERT INTO wh_replen_tasks (item_id, from_bin_id, to_bin_id, lot_key, qty, trigger, level_id, notes, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		in.ItemID, in.FromBinID, in.ToBinID, lotKey, in.Qty, in.Trigger, in.LevelID, in.Notes, in.CreatedBy).Scan(&id)
+		INSERT INTO wh_replen_tasks (item_id, from_bin_id, to_bin_id, lot_key, qty, trigger, level_id, notes, created_by, department)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		in.ItemID, in.FromBinID, in.ToBinID, lotKey, in.Qty, in.Trigger, in.LevelID, in.Notes, in.CreatedBy, dept).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return models.ReplenTask{}, ErrConflict
@@ -233,12 +241,12 @@ func (s *Store) CompleteReplenTask(ctx context.Context, id uuid.UUID, movedQty *
 	defer tx.Rollback(ctx)
 
 	var itemID, fromBin, toBin uuid.UUID
-	var lotKey, status string
+	var lotKey, status, dept string
 	var qty float64
 	err = tx.QueryRow(ctx, `
-		SELECT item_id, from_bin_id, to_bin_id, lot_key, qty, status
+		SELECT item_id, from_bin_id, to_bin_id, lot_key, qty, status, department
 		FROM wh_replen_tasks WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&itemID, &fromBin, &toBin, &lotKey, &qty, &status)
+	).Scan(&itemID, &fromBin, &toBin, &lotKey, &qty, &status, &dept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.ReplenTask{}, ErrNotFound
 	}
@@ -261,10 +269,10 @@ func (s *Store) CompleteReplenTask(ctx context.Context, id uuid.UUID, movedQty *
 	}
 
 	if moved > 0 {
-		if err := s.consumeReservedTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, ""}, moved); err != nil {
+		if err := s.consumeReservedTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, "", dept}, moved); err != nil {
 			return models.ReplenTask{}, err
 		}
-		if err := s.adjustBalanceTx(ctx, tx, balanceKey{itemID, toBin, lotKey, ""}, moved, models.StatusAvailable); err != nil {
+		if err := s.adjustBalanceTx(ctx, tx, balanceKey{itemID, toBin, lotKey, "", dept}, moved, models.StatusAvailable); err != nil {
 			return models.ReplenTask{}, err
 		}
 		sku, err := s.getItemSKU(ctx, tx, itemID)
@@ -281,6 +289,8 @@ func (s *Store) CompleteReplenTask(ctx context.Context, id uuid.UUID, movedQty *
 			RefType:      refType("replenishment"),
 			RefID:        &id,
 			ActorID:      actorID,
+			Department:   dept,
+			ToDepartment: dept,
 		})
 		if err != nil {
 			return models.ReplenTask{}, err
@@ -291,7 +301,7 @@ func (s *Store) CompleteReplenTask(ctx context.Context, id uuid.UUID, movedQty *
 		}
 	}
 	if shortfall := qty - moved; shortfall > 0 {
-		if err := s.releaseReservationTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, ""}, shortfall); err != nil {
+		if err := s.releaseReservationTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, "", dept}, shortfall); err != nil {
 			return models.ReplenTask{}, err
 		}
 	}
@@ -315,11 +325,11 @@ func (s *Store) CancelReplenTask(ctx context.Context, id uuid.UUID, actorID *uui
 	defer tx.Rollback(ctx)
 
 	var itemID, fromBin uuid.UUID
-	var lotKey, status string
+	var lotKey, status, dept string
 	var qty float64
 	err = tx.QueryRow(ctx, `
-		SELECT item_id, from_bin_id, lot_key, qty, status FROM wh_replen_tasks WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&itemID, &fromBin, &lotKey, &qty, &status)
+		SELECT item_id, from_bin_id, lot_key, qty, status, department FROM wh_replen_tasks WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&itemID, &fromBin, &lotKey, &qty, &status, &dept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.ReplenTask{}, ErrNotFound
 	}
@@ -332,7 +342,7 @@ func (s *Store) CancelReplenTask(ctx context.Context, id uuid.UUID, actorID *uui
 	if status != models.ReplenOpen {
 		return models.ReplenTask{}, ErrConflict
 	}
-	if err := s.releaseReservationTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, ""}, qty); err != nil {
+	if err := s.releaseReservationTx(ctx, tx, balanceKey{itemID, fromBin, lotKey, "", dept}, qty); err != nil {
 		return models.ReplenTask{}, err
 	}
 	if _, err := tx.Exec(ctx,
@@ -398,7 +408,7 @@ func (s *Store) GenerateReplenTasks(ctx context.Context, actorID *uuid.UUID) ([]
 		if need <= 0 {
 			continue
 		}
-		srcBin, lotKey, free, err := s.findReplenSource(ctx, d.ItemID, d.BinID, d.SourceZoneID)
+		srcBin, lotKey, srcDept, free, err := s.findReplenSource(ctx, d.ItemID, d.BinID, d.SourceZoneID)
 		if errors.Is(err, ErrInsufficientStock) {
 			continue
 		}
@@ -419,6 +429,9 @@ func (s *Store) GenerateReplenTasks(ctx context.Context, actorID *uuid.UUID) ([]
 			Trigger:   models.ReplenTriggerMinMax,
 			LevelID:   &levelID,
 			CreatedBy: actorID,
+			// The source row's department: the move keeps it, so stock lands
+			// on the pick face still belonging to whoever owned it in bulk.
+			Department: &srcDept,
 		})
 		if errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientStock) {
 			// Raced with another generator run or with a picker taking the stock
@@ -434,15 +447,18 @@ func (s *Store) GenerateReplenTasks(ctx context.Context, actorID *uuid.UUID) ([]
 	return out, nil
 }
 
-// findReplenSource picks the bulk bin to draw from. Ordering is FEFO to match
-// how picking chooses stock, so replenishment never pushes fresher stock in
-// front of older stock that is already on the floor.
-func (s *Store) findReplenSource(ctx context.Context, itemID, excludeBin uuid.UUID, sourceZoneID *uuid.UUID) (uuid.UUID, string, float64, error) {
+// findReplenSource picks the bulk stock row to draw from: a bin, lot and
+// department. Ordering is FEFO to match how picking chooses stock, so
+// replenishment never pushes fresher stock in front of older stock that is
+// already on the floor. A pick-face level is per (item, bin) across
+// departments, so any department's stock may refill it; it keeps its
+// department when it moves.
+func (s *Store) findReplenSource(ctx context.Context, itemID, excludeBin uuid.UUID, sourceZoneID *uuid.UUID) (uuid.UUID, string, string, float64, error) {
 	var binID uuid.UUID
-	var lotKey string
+	var lotKey, dept string
 	var free float64
 	err := s.pool.QueryRow(ctx, `
-		SELECT sb.bin_id, sb.lot_key, (sb.qty - sb.reserved)
+		SELECT sb.bin_id, sb.lot_key, sb.department, (sb.qty - sb.reserved)
 		FROM wh_stock_balances sb
 		JOIN wh_bins bn ON bn.id = sb.bin_id
 		JOIN wh_zones z ON z.id = bn.zone_id
@@ -452,9 +468,9 @@ func (s *Store) findReplenSource(ctx context.Context, itemID, excludeBin uuid.UU
 		ORDER BY (
 			SELECT MIN(lt.expiry_on) FROM wh_lots lt WHERE lt.lot_key = sb.lot_key AND sb.lot_key <> ''
 		) ASC NULLS LAST, (sb.qty - sb.reserved) DESC
-		LIMIT 1`, itemID, excludeBin, sourceZoneID).Scan(&binID, &lotKey, &free)
+		LIMIT 1`, itemID, excludeBin, sourceZoneID).Scan(&binID, &lotKey, &dept, &free)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, "", 0, ErrInsufficientStock
+		return uuid.Nil, "", "", 0, ErrInsufficientStock
 	}
-	return binID, lotKey, free, err
+	return binID, lotKey, dept, free, err
 }

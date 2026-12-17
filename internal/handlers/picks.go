@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,10 @@ func (a *API) CreatePickList(c *gin.Context) {
 			Qty     float64 `json:"qty"`
 			BinCode string  `json:"bin_code"`
 			LotKey  string  `json:"lot_key"`
+			// Department is whose stock the line picks (empty = the item's
+			// department): its own first, then General. A line needing both
+			// comes back as one pick line per department.
+			Department string `json:"department"`
 		} `json:"lines"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil || len(body.Lines) == 0 {
@@ -32,7 +37,8 @@ func (a *API) CreatePickList(c *gin.Context) {
 			badRequest(c, "invalid item_id")
 			return
 		}
-		lines = append(lines, store.PickLineInput{ItemID: itemID, Qty: l.Qty, BinCode: l.BinCode, LotKey: l.LotKey})
+		lines = append(lines, store.PickLineInput{ItemID: itemID, Qty: l.Qty, BinCode: l.BinCode, LotKey: l.LotKey,
+			Department: departmentBody(l.Department)})
 	}
 	var createdBy *uuid.UUID
 	if uid, ok := middleware.UserID(c); ok {
@@ -43,6 +49,12 @@ func (a *API) CreatePickList(c *gin.Context) {
 			OrderRef: strPtr(body.OrderRef), Notes: strPtr(body.Notes), Lines: lines, CreatedBy: createdBy,
 		})
 		if err != nil {
+			if errors.Is(err, store.ErrInsufficientStock) {
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
+			}
+			if errors.Is(err, store.ErrStockNotAvailable) {
+				return http.StatusUnprocessableEntity, gin.H{"error": "stock on QC hold or damaged"}
+			}
 			return http.StatusInternalServerError, gin.H{"error": err.Error()}
 		}
 		return http.StatusCreated, pl
@@ -62,8 +74,9 @@ func (a *API) ConfirmPickList(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		pl, err := a.Store.ConfirmPickList(c.Request.Context(), id, actorID)
 		if err != nil {
-			if err == store.ErrInsufficientStock {
-				return http.StatusUnprocessableEntity, gin.H{"error": "insufficient stock"}
+			if errors.Is(err, store.ErrInsufficientStock) {
+				// The message names the department whose stock ran short.
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
 			if err == store.ErrStockNotAvailable {
 				return http.StatusUnprocessableEntity, gin.H{"error": "stock on QC hold or damaged"}

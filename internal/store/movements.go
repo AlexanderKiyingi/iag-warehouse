@@ -11,13 +11,17 @@ import (
 	"iag-warehouse/backend/internal/models"
 )
 
-func (s *Store) ListMovements(ctx context.Context, movementType string, itemID *uuid.UUID, limit int) ([]models.Movement, error) {
+// ListMovements reads the ledger, newest first. department filters to
+// movements of that department's stock, out of it or (for transfers) into it;
+// "" is General, nil is every department.
+func (s *Store) ListMovements(ctx context.Context, movementType string, itemID *uuid.UUID, department *string, limit int) ([]models.Movement, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	query := `
 		SELECT id, movement_type, item_id, from_bin_id, to_bin_id, qty, lot_key, serial_key,
-			ref_type, ref_id, batch_business_id, actor_id, occurred_at, attrs, created_at
+			ref_type, ref_id, batch_business_id, actor_id, occurred_at, attrs, created_at,
+			department, to_department
 		FROM wh_movements`
 	var args []any
 	clauses := []string{}
@@ -28,6 +32,12 @@ func (s *Store) ListMovements(ctx context.Context, movementType string, itemID *
 	if itemID != nil {
 		args = append(args, *itemID)
 		clauses = append(clauses, "item_id = $"+strconv.Itoa(len(args)))
+	}
+	if department != nil {
+		args = append(args, *department)
+		n := strconv.Itoa(len(args))
+		clauses = append(clauses, "(department = $"+n+
+			" OR (movement_type IN ('transfer', 'department_transfer') AND to_department = $"+n+"))")
 	}
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -51,6 +61,7 @@ func scanMovements(rows pgx.Rows) ([]models.Movement, error) {
 			&m.ID, &m.MovementType, &m.ItemID, &m.FromBinID, &m.ToBinID, &m.Qty,
 			&m.LotKey, &m.SerialKey, &m.RefType, &m.RefID, &m.BatchBusinessID,
 			&m.ActorID, &m.OccurredAt, &m.Attrs, &m.CreatedAt,
+			&m.Department, &m.ToDepartment,
 		); err != nil {
 			return nil, err
 		}

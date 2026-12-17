@@ -28,6 +28,7 @@ func (s *Store) ListReservations(
 	orderRef string,
 	itemID *uuid.UUID,
 	facility string,
+	department *string,
 	limit int,
 ) ([]models.StockReservation, error) {
 	if limit <= 0 || limit > 500 {
@@ -37,7 +38,7 @@ func (s *Store) ListReservations(
 	query := `
 		SELECT pln.id, pl.id, pl.order_ref, pl.status,
 			pln.item_id, i.sku, i.name, i.uom,
-			pln.qty, pln.picked_qty, pln.lot_key,
+			pln.qty, pln.picked_qty, pln.lot_key, pln.department,
 			b.code, f.code, f.name, pl.created_at
 		FROM wh_pick_lines pln
 		JOIN wh_pick_lists pl ON pl.id = pln.pick_list_id
@@ -67,6 +68,10 @@ func (s *Store) ListReservations(
 		args = append(args, facility)
 		clauses = append(clauses, "f.code = $"+strconv.Itoa(len(args)))
 	}
+	if department != nil {
+		args = append(args, *department)
+		clauses = append(clauses, "pln.department = $"+strconv.Itoa(len(args)))
+	}
 
 	query += " WHERE " + strings.Join(clauses, " AND ")
 	args = append(args, limit)
@@ -84,7 +89,7 @@ func (s *Store) ListReservations(
 		if err := rows.Scan(
 			&r.ID, &r.PickListID, &r.OrderRef, &r.Status,
 			&r.ItemID, &r.SKU, &r.ItemName, &r.UOM,
-			&r.Qty, &r.PickedQty, &r.LotKey,
+			&r.Qty, &r.PickedQty, &r.LotKey, &r.Department,
 			&r.BinCode, &r.FacilityCode, &r.FacilityName, &r.CreatedAt,
 		); err != nil {
 			return nil, err

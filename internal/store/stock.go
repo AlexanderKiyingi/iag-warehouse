@@ -13,11 +13,14 @@ import (
 	"iag-warehouse/backend/internal/models"
 )
 
+// balanceKey is one stock position. Department is part of the key since
+// migration 043; "" is General (no department) stock.
 type balanceKey struct {
-	ItemID    uuid.UUID
-	BinID     uuid.UUID
-	LotKey    string
-	SerialKey string
+	ItemID     uuid.UUID
+	BinID      uuid.UUID
+	LotKey     string
+	SerialKey  string
+	Department string
 }
 
 func normalizeKeys(lotKey, serialKey string) (string, string) {
@@ -30,78 +33,56 @@ func normalizeKeys(lotKey, serialKey string) (string, string) {
 	return lotKey, serialKey
 }
 
-// deductAvailableBalanceTx removes qty from a balance row's FREE stock, i.e.
-// available = qty - reserved. It blocks hold/damaged rows and refuses to dip
-// into stock reserved for an open pick list (so an issue/transfer can't take
-// what a pick has already allocated). Reservations default to zero, so for the
-// common unreserved case this behaves exactly as a plain on-hand deduction.
+// deductAvailableBalanceTx removes qty from one department's FREE stock at a
+// position, i.e. available = qty - reserved. It blocks hold/damaged rows and
+// refuses to dip into stock reserved for an open pick list (so an issue or
+// transfer can't take what a pick has already allocated). It draws from
+// key.Department only — never General, never another department — which is
+// what a bin transfer or a department transfer wants. Issues and production
+// consumption use drawDepartmentStockTx, which falls back on General.
 func (s *Store) deductAvailableBalanceTx(ctx context.Context, tx pgx.Tx, key balanceKey, qty float64) error {
 	if qty <= 0 {
 		return nil
 	}
-	lotKey, serialKey := normalizeKeys(key.LotKey, key.SerialKey)
-	var currentQty, reserved float64
-	var status string
-	err := tx.QueryRow(ctx, `
-		SELECT qty, reserved, status FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4
-		FOR UPDATE`,
-		key.ItemID, key.BinID, lotKey, serialKey,
-	).Scan(&currentQty, &reserved, &status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInsufficientStock
-	}
+	draws, err := s.planPoolsTx(ctx, tx, key, qty, false)
 	if err != nil {
 		return err
 	}
-	if status != models.StatusAvailable {
-		return ErrStockNotAvailable
+	lotKey, serialKey := normalizeKeys(key.LotKey, key.SerialKey)
+	for _, d := range draws {
+		if _, err := tx.Exec(ctx, `
+			UPDATE wh_stock_balances SET qty = qty - $6, updated_at = NOW()
+			WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+			key.ItemID, key.BinID, lotKey, serialKey, d.Department, d.Qty); err != nil {
+			return err
+		}
 	}
-	if currentQty-reserved < qty {
-		return ErrInsufficientStock
-	}
-	_, err = tx.Exec(ctx, `
-		UPDATE wh_stock_balances SET qty = qty - $5, updated_at = NOW()
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		key.ItemID, key.BinID, lotKey, serialKey, qty,
-	)
-	return err
+	return nil
 }
 
-// reserveBalanceTx allocates qty of a balance row's free stock to an open pick
-// list (reserved += qty), failing when the free balance (qty - reserved) can't
-// cover it. Locks the row so concurrent reservations/issues serialize.
+// reserveBalanceTx allocates qty of one department's free stock at a position
+// to an open pick list or replenishment task (reserved += qty), failing when
+// the free balance (qty - reserved) can't cover it. Locks the row so
+// concurrent reservations/issues serialize. Callers that may fall back on
+// General plan the split first (planPoolsTx) and reserve each part here.
 func (s *Store) reserveBalanceTx(ctx context.Context, tx pgx.Tx, key balanceKey, qty float64) error {
 	if qty <= 0 {
 		return nil
 	}
-	lotKey, serialKey := normalizeKeys(key.LotKey, key.SerialKey)
-	var currentQty, reserved float64
-	var status string
-	err := tx.QueryRow(ctx, `
-		SELECT qty, reserved, status FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4
-		FOR UPDATE`,
-		key.ItemID, key.BinID, lotKey, serialKey,
-	).Scan(&currentQty, &reserved, &status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInsufficientStock
-	}
+	draws, err := s.planPoolsTx(ctx, tx, key, qty, false)
 	if err != nil {
 		return err
 	}
-	if status != models.StatusAvailable {
-		return ErrStockNotAvailable
+	lotKey, serialKey := normalizeKeys(key.LotKey, key.SerialKey)
+	for _, d := range draws {
+		if _, err := tx.Exec(ctx, `
+			UPDATE wh_stock_balances SET reserved = reserved + $6, updated_at = NOW()
+			WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+			key.ItemID, key.BinID, lotKey, serialKey, d.Department, d.Qty); err != nil {
+			return err
+		}
 	}
-	if currentQty-reserved < qty {
-		return ErrInsufficientStock
-	}
-	_, err = tx.Exec(ctx, `
-		UPDATE wh_stock_balances SET reserved = reserved + $5, updated_at = NOW()
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		key.ItemID, key.BinID, lotKey, serialKey, qty,
-	)
-	return err
+	return nil
 }
 
 // consumeReservedTx fulfils a reservation on pick confirm: it removes qty from
@@ -117,12 +98,12 @@ func (s *Store) consumeReservedTx(ctx context.Context, tx pgx.Tx, key balanceKey
 	var status string
 	err := tx.QueryRow(ctx, `
 		SELECT qty, status FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5
 		FOR UPDATE`,
-		key.ItemID, key.BinID, lotKey, serialKey,
+		key.ItemID, key.BinID, lotKey, serialKey, key.Department,
 	).Scan(&currentQty, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInsufficientStock
+		return insufficientIn(key.Department, false)
 	}
 	if err != nil {
 		return err
@@ -131,13 +112,13 @@ func (s *Store) consumeReservedTx(ctx context.Context, tx pgx.Tx, key balanceKey
 		return ErrStockNotAvailable
 	}
 	if currentQty < qty {
-		return ErrInsufficientStock
+		return insufficientIn(key.Department, false)
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE wh_stock_balances
-		SET qty = qty - $5, reserved = GREATEST(reserved - $5, 0), updated_at = NOW()
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		key.ItemID, key.BinID, lotKey, serialKey, qty,
+		SET qty = qty - $6, reserved = GREATEST(reserved - $6, 0), updated_at = NOW()
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		key.ItemID, key.BinID, lotKey, serialKey, key.Department, qty,
 	)
 	return err
 }
@@ -151,9 +132,9 @@ func (s *Store) releaseReservationTx(ctx context.Context, tx pgx.Tx, key balance
 	lotKey, serialKey := normalizeKeys(key.LotKey, key.SerialKey)
 	_, err := tx.Exec(ctx, `
 		UPDATE wh_stock_balances
-		SET reserved = GREATEST(reserved - $5, 0), updated_at = NOW()
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		key.ItemID, key.BinID, lotKey, serialKey, qty,
+		SET reserved = GREATEST(reserved - $6, 0), updated_at = NOW()
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		key.ItemID, key.BinID, lotKey, serialKey, key.Department, qty,
 	)
 	return err
 }
@@ -182,41 +163,43 @@ func (s *Store) adjustBalanceTx(ctx context.Context, tx pgx.Tx, key balanceKey, 
 	var currentQty float64
 	err := tx.QueryRow(ctx, `
 		SELECT qty FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5
 		FOR UPDATE`,
-		key.ItemID, key.BinID, lotKey, serialKey,
+		key.ItemID, key.BinID, lotKey, serialKey, key.Department,
 	).Scan(&currentQty)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		if delta < 0 {
-			return ErrInsufficientStock
+			return insufficientIn(key.Department, false)
 		}
 		_, err = tx.Exec(ctx, `
-			INSERT INTO wh_stock_balances (item_id, bin_id, lot_key, serial_key, qty, status)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (item_id, bin_id, lot_key, serial_key) DO UPDATE SET
+			INSERT INTO wh_stock_balances (item_id, bin_id, lot_key, serial_key, department, qty, status)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (item_id, bin_id, lot_key, serial_key, department) DO UPDATE SET
 				qty = wh_stock_balances.qty + EXCLUDED.qty,
-				status = CASE WHEN EXCLUDED.qty = 0 THEN wh_stock_balances.status ELSE $6 END,
+				status = CASE WHEN EXCLUDED.qty = 0 THEN wh_stock_balances.status ELSE $7 END,
 				updated_at = NOW()`,
-			key.ItemID, key.BinID, lotKey, serialKey, delta, status)
+			key.ItemID, key.BinID, lotKey, serialKey, key.Department, delta, status)
 		return err
 	}
 	if err != nil {
 		return err
 	}
 	if currentQty+delta < 0 {
-		return ErrInsufficientStock
+		return insufficientIn(key.Department, false)
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE wh_stock_balances
-		SET qty = qty + $5,
-			status = CASE WHEN $5 = 0 THEN status ELSE $6 END,
+		SET qty = qty + $6,
+			status = CASE WHEN $6 = 0 THEN status ELSE $7 END,
 			updated_at = NOW()
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		key.ItemID, key.BinID, lotKey, serialKey, delta, status)
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		key.ItemID, key.BinID, lotKey, serialKey, key.Department, delta, status)
 	return err
 }
 
+// setBalanceStatusTx sets the status of a lot at a position in every
+// department: a quality status belongs to the goods, not to who owns them.
 func (s *Store) setBalanceStatusTx(ctx context.Context, tx pgx.Tx, itemID, binID uuid.UUID, lotKey, status string) error {
 	lotKey, _ = normalizeKeys(lotKey, "")
 	tag, err := tx.Exec(ctx, `
@@ -238,8 +221,9 @@ func (s *Store) insertMovementTx(ctx context.Context, tx pgx.Tx, in movementInpu
 	err := tx.QueryRow(ctx, `
 		INSERT INTO wh_movements (
 			movement_type, item_id, from_bin_id, to_bin_id, qty, lot_key, serial_key,
-			ref_type, ref_id, batch_business_id, actor_id, occurred_at, attrs
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12,NOW()),$13)
+			ref_type, ref_id, batch_business_id, actor_id, occurred_at, attrs,
+			department, to_department
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12,NOW()),$13,$14,$15)
 		RETURNING id`,
 		in.MovementType, in.ItemID, in.FromBinID, in.ToBinID, in.Qty, lotKey, serialKey,
 		// attrs is NOT NULL: pgx encodes a nil map as SQL NULL, not as '{}', and no
@@ -248,6 +232,7 @@ func (s *Store) insertMovementTx(ctx context.Context, tx pgx.Tx, in movementInpu
 		// constraint. The column default never applies because the value is
 		// supplied explicitly.
 		in.RefType, in.RefID, in.BatchBusinessID, in.ActorID, in.OccurredAt, attrsOrEmpty(in.Attrs),
+		in.Department, in.ToDepartment,
 	).Scan(&id)
 	return id, err
 }
@@ -266,36 +251,46 @@ type movementInput struct {
 	ActorID         *uuid.UUID
 	OccurredAt      *time.Time
 	Attrs           map[string]any
+	// Department is whose stock moved ("" = General). ToDepartment is whose
+	// stock it became, for transfer and department_transfer movements (the
+	// same as Department for a transfer that kept it); otherwise "".
+	Department   string
+	ToDepartment string
 }
 
+// LowStockItem is one (item, department pool) whose free stock has fallen
+// below its minimum.
 type LowStockItem struct {
 	ItemID uuid.UUID `json:"item_id"`
 	SKU    string    `json:"sku"`
 	Name   string    `json:"name"`
 	UOM    string    `json:"uom"`
-	// Qty is the item's free stock across every bin: on-hand in 'available'
-	// balances less what open pick lists have reserved. Stock on hold or
-	// damaged cannot be issued, and reserved stock is already promised, so
-	// neither counts towards the minimum. 0 when the item has no stock at all.
+	// Qty is what the pool can draw, the same stock an issue for that
+	// department would take: free stock (on-hand in 'available' balances less
+	// what open pick lists have reserved) in the department's own rows plus
+	// General rows, summed over every bin. For the General pool it is General
+	// rows only. Stock on hold or damaged cannot be issued, and reserved stock
+	// is already promised, so neither counts. 0 when the pool has no stock.
 	Qty    float64 `json:"qty"`
 	MinQty float64 `json:"min_qty"`
-	// MaxQty is wh_items.max_qty, nil when the item has no maximum set (a
-	// stored 0 counts as none).
+	// MaxQty is wh_items.max_qty for the item's own department pool, nil when
+	// the item has no maximum set (a stored 0 counts as none) or the minimum
+	// came from a stock threshold.
 	MaxQty *float64 `json:"max_qty"`
 	// ReorderQty is how much to buy: up to max_qty when one is set above the
-	// current quantity, else back up to min_qty. Never negative.
+	// current quantity, else back up to min_qty (or a threshold's own reorder
+	// quantity). Never negative.
 	ReorderQty float64 `json:"reorder_qty"`
-	// Department is who a restock is charged to: the item's own department
-	// when set, else the department that drew the most of it on posted issues
-	// in the last 90 days, else "".
+	// Department is who a restock is charged to: the pool's department; for
+	// the General pool of an item with no department, the department that
+	// drew the most of it on posted issues in the last 90 days, else "".
 	Department string `json:"department"`
-	// StockDepartment is the department whose stock pool is low. Stock is not
-	// split by department yet, so this is the item's own department (trimmed),
-	// "" meaning General.
+	// StockDepartment is the department whose stock pool is low, as stock
+	// stores it ("" = General).
 	StockDepartment string `json:"stock_department"`
-	// BinID/BinCode name the bin holding the most of the item, for the stores
-	// desk to look in. The check itself is on the item's total across bins.
-	// Nil/"" when the item has no stock anywhere.
+	// BinID/BinCode name the bin holding the most of what the pool can draw,
+	// for the stores desk to look in. The check itself is on the pool's total
+	// across bins. Nil/"" when the pool has no stock anywhere.
 	BinID   *uuid.UUID `json:"bin_id"`
 	BinCode string     `json:"bin_code"`
 }
@@ -318,47 +313,76 @@ func LowStockReorderQty(qty, minQty, maxQty float64) float64 {
 // item has no department of its own.
 const lowStockDepartmentWindow = "90 days"
 
-// ListLowStock returns every active item with a minimum whose free stock,
-// summed over all bins, is below that minimum — including items with no stock
-// rows at all. Draft, restricted, obsolete and blocked items are left out:
-// they are not to be restocked automatically.
+// ListLowStock reports every (active item, department pool) whose free stock
+// is below its minimum, including pools with no stock rows at all. Draft,
+// restricted, obsolete and blocked items are left out: they are not to be
+// restocked automatically.
+//
+// The pools checked for an item, each measured on what it can draw (its own
+// free stock plus General, as an issue for it would draw):
+//
+//   - The item's own department (General when it has none), against
+//     wh_items.min_qty / max_qty.
+//   - Any other department named by an Active wh_stock_thresholds row for the
+//     item (by SKU or name), against the threshold's minimum (the largest
+//     when several match). A threshold naming the item's own department, or
+//     none, is ignored: wh_items.min_qty governs those.
+//
+// A department pool that holds stock but has neither is not checked: it has
+// no minimum.
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH per_bin AS (
-			SELECT b.item_id, b.bin_id,
+			SELECT b.item_id, b.department, b.bin_id,
 			       SUM(b.qty) AS on_hand,
 			       SUM(GREATEST(b.qty - b.reserved, 0)) AS free
 			FROM wh_stock_balances b
 			WHERE b.status = 'available'
-			GROUP BY b.item_id, b.bin_id
+			GROUP BY b.item_id, b.department, b.bin_id
 		),
-		totals AS (
-			SELECT item_id, SUM(free) AS qty FROM per_bin GROUP BY item_id
+		thr AS (
+			SELECT i.id AS item_id, TRIM(t.dept) AS department,
+			       MAX(t.min_qty) AS min_qty, MAX(t.reorder_qty) AS reorder_qty
+			FROM wh_stock_thresholds t
+			JOIN wh_items i ON LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name))
+			WHERE LOWER(TRIM(t.status)) = 'active'
+			  AND i.status = 'active'
+			  AND TRIM(t.dept) <> ''
+			  AND TRIM(t.dept) <> TRIM(i.department)
+			GROUP BY i.id, TRIM(t.dept)
 		),
-		top_bin AS (
-			SELECT DISTINCT ON (p.item_id) p.item_id, p.bin_id, bn.code
-			FROM per_bin p
-			JOIN wh_bins bn ON bn.id = p.bin_id
-			WHERE p.on_hand > 0
-			ORDER BY p.item_id, p.on_hand DESC, bn.code
-		),
-		low AS (
-			SELECT i.id, i.sku, i.name, i.uom, COALESCE(t.qty, 0) AS qty, i.min_qty,
-			       NULLIF(i.max_qty, 0) AS max_qty, TRIM(i.department) AS department,
-			       tb.bin_id, COALESCE(tb.code, '') AS code
+		targets AS (
+			SELECT i.id AS item_id, TRIM(i.department) AS department, i.min_qty AS min_qty,
+			       NULLIF(i.max_qty, 0) AS max_qty, 0::numeric AS reorder_qty
 			FROM wh_items i
-			LEFT JOIN totals t ON t.item_id = i.id
-			LEFT JOIN top_bin tb ON tb.item_id = i.id
 			WHERE i.min_qty > 0
 			  AND i.status = 'active'
-			  AND COALESCE(t.qty, 0) < i.min_qty
+			UNION ALL
+			SELECT thr.item_id, thr.department, thr.min_qty, NULL::numeric, thr.reorder_qty
+			FROM thr
+			WHERE thr.min_qty > 0
+		),
+		pooled AS (
+			SELECT tg.item_id, tg.department, tg.min_qty, tg.max_qty, tg.reorder_qty,
+			       COALESCE((SELECT SUM(pb.free) FROM per_bin pb
+			                 WHERE pb.item_id = tg.item_id
+			                   AND (pb.department = tg.department OR pb.department = '')), 0) AS qty,
+			       (SELECT pb.bin_id FROM per_bin pb
+			        JOIN wh_bins bn ON bn.id = pb.bin_id
+			        WHERE pb.item_id = tg.item_id
+			          AND (pb.department = tg.department OR pb.department = '')
+			        GROUP BY pb.bin_id, bn.code
+			        HAVING SUM(pb.on_hand) > 0
+			        ORDER BY SUM(pb.on_hand) DESC, bn.code
+			        LIMIT 1) AS bin_id
+			FROM targets tg
 		)
-		SELECT low.id, low.sku, low.name, low.uom, low.qty, low.min_qty, low.max_qty,
-		       COALESCE(NULLIF(low.department, ''), (
+		SELECT i.id, i.sku, i.name, i.uom, p.qty, p.min_qty, p.max_qty, p.reorder_qty,
+		       COALESCE(NULLIF(p.department, ''), (
 		           SELECT TRIM(iss.department)
 		           FROM wh_issue_lines l
 		           JOIN wh_issues iss ON iss.id = l.issue_id
-		           WHERE l.item_id = low.id
+		           WHERE l.item_id = i.id
 		             AND iss.status = 'posted'
 		             AND iss.posted_at >= NOW() - $1::interval
 		             AND COALESCE(TRIM(iss.department), '') <> ''
@@ -366,10 +390,13 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		           ORDER BY SUM(l.qty) DESC, TRIM(iss.department)
 		           LIMIT 1
 		       ), '') AS department,
-		       low.department AS stock_department,
-		       low.bin_id, low.code
-		FROM low
-		ORDER BY low.sku, low.id`, lowStockDepartmentWindow)
+		       p.department AS stock_department,
+		       p.bin_id, COALESCE(bn.code, '')
+		FROM pooled p
+		JOIN wh_items i ON i.id = p.item_id
+		LEFT JOIN wh_bins bn ON bn.id = p.bin_id
+		WHERE p.qty < p.min_qty
+		ORDER BY i.sku, i.id, p.department`, lowStockDepartmentWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -377,18 +404,28 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	var out []LowStockItem
 	for rows.Next() {
 		var row LowStockItem
+		var thresholdReorder float64
 		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.UOM, &row.Qty, &row.MinQty, &row.MaxQty,
-			&row.Department, &row.StockDepartment, &row.BinID, &row.BinCode); err != nil {
+			&thresholdReorder, &row.Department, &row.StockDepartment, &row.BinID, &row.BinCode); err != nil {
 			return nil, err
 		}
 		maxQty := 0.0
 		if row.MaxQty != nil {
 			maxQty = *row.MaxQty
 		}
-		row.ReorderQty = LowStockReorderQty(row.Qty, row.MinQty, maxQty)
+		row.ReorderQty = lowStockReorder(row.Qty, row.MinQty, maxQty, thresholdReorder)
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// lowStockReorder is LowStockReorderQty, except that a stock threshold's own
+// reorder quantity, when it set one, is what to buy for that department.
+func lowStockReorder(qty, minQty, maxQty, thresholdReorder float64) float64 {
+	if thresholdReorder > 0 {
+		return thresholdReorder
+	}
+	return LowStockReorderQty(qty, minQty, maxQty)
 }
 
 // sourceDocType names the upstream document that caused the movement, where
@@ -411,11 +448,16 @@ func (s *Store) emitInventoryMovementWithAttrs(ctx context.Context, tx pgx.Tx, m
 	// know what it already consumed, which is a query over past movements —
 	// the event stream is not kept. This ran only when the finance bridge was
 	// configured, so a deployment without one valued nothing it moved.
-	if _, err := tx.Exec(ctx, `
+	//
+	// The department comes back from the stored row, so the event can never
+	// disagree with the ledger about whose stock moved.
+	var department, toDepartment string
+	if err := tx.QueryRow(ctx, `
 		UPDATE wh_movements
 		SET unit_cost = $2, total_cost = $3, cost_currency = $4
-		WHERE id = $1`,
-		movementID, cost.UnitCost, cost.TotalCost, cost.Currency); err != nil {
+		WHERE id = $1
+		RETURNING department, to_department`,
+		movementID, cost.UnitCost, cost.TotalCost, cost.Currency).Scan(&department, &toDepartment); err != nil {
 		return err
 	}
 	if s.invBridge == nil {
@@ -438,6 +480,8 @@ func (s *Store) emitInventoryMovementWithAttrs(ctx context.Context, tx pgx.Tx, m
 		Ref:           cost.Ref,
 		Currency:      cost.Currency,
 		SourceDocType: sourceDocType,
+		Department:    department,
+		ToDepartment:  toDepartment,
 	}
 	if fromBin != nil {
 		payload.FromBinID = fromBin.String()
@@ -457,37 +501,46 @@ func (s *Store) emitInventoryMovementWithAttrs(ctx context.Context, tx pgx.Tx, m
 }
 
 // pickAvailableBinCode chooses a concrete bin to issue an item from when the
-// caller didn't specify one. Selection is FEFO (first-expiry-first-out): bins
-// are ordered by the lot's earliest expiry (untracked/no-expiry stock last),
-// then best-fit by free balance so near-expiry stock leaves first and large bins
-// aren't fragmented. Free balance is qty - reserved, so stock already allocated
-// to a pick isn't offered. If no single bin can satisfy the qty it falls back to
-// the fullest free bin so the downstream deduction returns a clean
-// ErrInsufficientStock. Lot/serial-tracked lines target their exact (lot, serial).
-func (s *Store) pickAvailableBinCode(ctx context.Context, itemID uuid.UUID, qty float64, lotKey, serialKey string) (string, error) {
+// caller didn't specify one. Only stock the line may draw counts: the line's
+// department plus General (just General for a line with no department). Within
+// a bin those are added together, because the draw itself falls back on General.
+// Selection is FEFO (first-expiry-first-out): bins are ordered by the lot's
+// earliest expiry (untracked/no-expiry stock last), then bins whose own
+// department stock covers the line (so General is only touched when needed),
+// then best-fit by free balance so near-expiry stock leaves first and large
+// bins aren't fragmented. Free balance is qty - reserved, so stock already
+// allocated to a pick isn't offered. If no single bin can satisfy the qty it
+// falls back to the fullest free bin so the downstream deduction returns a
+// clean insufficient-stock error. Lot/serial-tracked lines target their exact
+// (lot, serial).
+func (s *Store) pickAvailableBinCode(ctx context.Context, itemID uuid.UUID, qty float64, lotKey, serialKey, dept string) (string, error) {
 	lotKey, serialKey = normalizeKeys(lotKey, serialKey)
-	const expiryOrder = `(SELECT MIN(lt.expiry_on) FROM wh_lots lt WHERE lt.lot_key = b.lot_key AND b.lot_key <> '')`
-	var code string
-	err := s.pool.QueryRow(ctx, `
-		SELECT bn.code
+	const expiryOrder = `(SELECT MIN(lt.expiry_on) FROM wh_lots lt WHERE lt.lot_key = $2 AND $2 <> '')`
+	const pooled = `
+		SELECT bn.code,
+		       SUM(b.qty - b.reserved) AS free,
+		       SUM(CASE WHEN b.department = $5 THEN b.qty - b.reserved ELSE 0 END) AS own_free
 		FROM wh_stock_balances b
 		JOIN wh_bins bn ON bn.id = b.bin_id
 		WHERE b.item_id = $1 AND b.status = 'available'
-		  AND b.lot_key = $2 AND b.serial_key = $3 AND (b.qty - b.reserved) >= $4
-		ORDER BY `+expiryOrder+` ASC NULLS LAST, (b.qty - b.reserved) ASC
-		LIMIT 1`, itemID, lotKey, serialKey, qty).Scan(&code)
+		  AND b.lot_key = $2 AND b.serial_key = $3
+		  AND (b.department = $5 OR b.department = '')
+		GROUP BY bn.code`
+	var code string
+	err := s.pool.QueryRow(ctx, `
+		SELECT code FROM (`+pooled+`) p
+		WHERE p.free >= $4
+		ORDER BY `+expiryOrder+` ASC NULLS LAST, (p.own_free >= $4) DESC, p.free ASC, p.code
+		LIMIT 1`, itemID, lotKey, serialKey, qty, dept).Scan(&code)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = s.pool.QueryRow(ctx, `
-			SELECT bn.code
-			FROM wh_stock_balances b
-			JOIN wh_bins bn ON bn.id = b.bin_id
-			WHERE b.item_id = $1 AND b.status = 'available'
-			  AND b.lot_key = $2 AND b.serial_key = $3 AND (b.qty - b.reserved) > 0
-			ORDER BY `+expiryOrder+` ASC NULLS LAST, (b.qty - b.reserved) DESC
-			LIMIT 1`, itemID, lotKey, serialKey).Scan(&code)
+			SELECT code FROM (`+pooled+`) p
+			WHERE p.free > 0 AND $4::numeric IS NOT NULL
+			ORDER BY `+expiryOrder+` ASC NULLS LAST, p.free DESC, p.code
+			LIMIT 1`, itemID, lotKey, serialKey, qty, dept).Scan(&code)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrInsufficientStock
+		return "", insufficientIn(dept, true)
 	}
 	return code, err
 }

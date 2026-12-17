@@ -106,6 +106,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/transfers", appmw.RequirePermission("warehouse.view_transfer"), api.ListTransfers)
 		v1.GET("/transfers/:id", appmw.RequirePermission("warehouse.view_transfer"), api.GetTransfer)
 		v1.POST("/transfers", appmw.RequirePermission("warehouse.add_transfer"), api.CreateTransfer)
+		// Stock handed from one department to another in the same bin
+		// (migration 043). A transfer, so the transfer permissions.
+		v1.GET("/department-transfers", appmw.RequirePermission("warehouse.view_transfer"), api.ListDepartmentTransfers)
+		v1.POST("/department-transfers", appmw.RequirePermission("warehouse.add_transfer"), api.CreateDepartmentTransfer)
 		v1.GET("/adjustments", appmw.RequirePermission("warehouse.view_stock"), api.ListAdjustments)
 		v1.POST("/adjustments", appmw.RequirePermission("warehouse.adjust_stock"), api.CreateAdjustment)
 		v1.GET("/cycle-counts", appmw.RequirePermission("warehouse.view_stock"), api.ListCycleCounts)

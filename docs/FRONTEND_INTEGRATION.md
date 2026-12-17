@@ -67,6 +67,17 @@ GRN automation: procurement emits `procurement.grn.posted`; warehouse creates a 
 
 Balances expose `qty`, `reserved`, and `available` (= `qty − reserved`); issues/transfers can only take `available`.
 
+### Stock per department (migration 043)
+
+Every stock position belongs to one department: `(item, bin, lot, serial, department)`. Department values are HR department names, the same text as an item's `department`. `""` is **General (no department)** stock.
+
+- **Request bodies.** Receipt, issue, transfer, pick, production consume/output, adjustment, cycle-count, count-line, handling-unit load/unload, replenishment-task and scan-move lines accept `department`. Empty or absent = the item's own department; `"General"` (any case) = General stock; anything else = that department. Transfers also take `to_department` (default: keep the department).
+- **Issues, production consumption and picks** draw the line's department first, then General, never another department. A pick line that needs both comes back as two pick lines. Short → `422` naming the department, e.g. `insufficient stock for department "Fleet" (its own stock plus General)`.
+- **Transfers, adjustments, counts and handling units** touch only the named department.
+- **Department transfer.** `POST /department-transfers` `{sku | item_id, bin_code, lot_key?, serial_key?, from_department, to_department, qty, uom?, reason?}` moves stock between departments in the same bin (`warehouse.add_transfer`). `400` when the departments are the same or `qty <= 0`; `422` when the source department is short. `GET /department-transfers[?department=&item_id=]` (`warehouse.view_transfer`) lists them newest first.
+- **Reads.** Balances (`/items/:id/balances`, `/bins/:code/stock`), `/stock/summary` (plus a `departments` breakdown per item), `/reservations`, `/movements` (`department`, `to_department`), `/spare-parts/low-stock` and `/department-transfers` accept `?department=`. `?department=General` means General stock; absent or empty means every department.
+- **Low stock** is per (item, department): the item's own department uses the item's min/max; another department uses an Active stock threshold for that item and department. A department's quantity is its own stock plus General.
+
 ### Asset disposal
 
 1. `POST /assets/:tag/dispose` — `{method, reason, proceeds, currency, book_value?, gate_pass_no?, authorized_by?}`. Executes immediately, or creates a `pending_approval` request when `WAREHOUSE_REQUIRE_DISPOSAL_APPROVAL=true`. Emits `warehouse.asset.disposed` on execution (iag-finance books the gain/loss).

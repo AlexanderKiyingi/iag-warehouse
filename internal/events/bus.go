@@ -39,6 +39,10 @@ const (
 	TypeSlipIssued    = "warehouse.slip.issued"
 	TypeSlipReleased  = "warehouse.slip.released"
 	TypeSlipReturned  = "warehouse.slip.returned"
+
+	// TypeDepartmentTransferred: stock moved from one department to another
+	// in place (migration 043).
+	TypeDepartmentTransferred = "warehouse.department_transfer.completed"
 )
 
 type PlatformEvent struct {

@@ -180,7 +180,7 @@ func (a *API) PatchItem(c *gin.Context) {
 			badRequest(c, "tracking_mode must be one of: "+strings.Join(models.TrackingModes, ", "))
 			return
 		}
-		balances, berr := a.Store.ListItemBalances(c.Request.Context(), id)
+		balances, berr := a.Store.ListItemBalances(c.Request.Context(), id, nil)
 		if berr != nil {
 			storeErr(c, berr)
 			return
@@ -221,9 +221,10 @@ func (a *API) PatchItem(c *gin.Context) {
 // closing-quantity column and a hundred rows, so filling it from that endpoint
 // costs a hundred round trips — which is why, in practice, clients left the
 // column blank and an inventory system displayed no inventory. Optional
-// ?facility_code= narrows to one site.
+// ?facility_code= narrows to one site, ?department= to one department's stock
+// ("General" for stock with no department).
 func (a *API) ItemStockSummary(c *gin.Context) {
-	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"))
+	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"), departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -255,7 +256,7 @@ func (a *API) ItemBalances(c *gin.Context) {
 		badRequest(c, "invalid item id")
 		return
 	}
-	balances, err := a.Store.ListItemBalances(c.Request.Context(), id)
+	balances, err := a.Store.ListItemBalances(c.Request.Context(), id, departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -263,11 +264,22 @@ func (a *API) ItemBalances(c *gin.Context) {
 	ok(c, gin.H{"items": balances})
 }
 
+// LowStock lists (item, department) pairs below their minimum. ?department=
+// keeps one department's rows ("General" for rows with no department).
 func (a *API) LowStock(c *gin.Context) {
 	items, err := a.Store.ListLowStock(c.Request.Context())
 	if err != nil {
 		storeErr(c, err)
 		return
+	}
+	if dept := departmentQuery(c); dept != nil {
+		kept := items[:0]
+		for _, it := range items {
+			if it.Department == *dept {
+				kept = append(kept, it)
+			}
+		}
+		items = kept
 	}
 	ok(c, gin.H{"items": items})
 }
