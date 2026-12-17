@@ -76,7 +76,7 @@ func TestGRNWithUnknownSKUIsNotedAndAlerted(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := "GRNOK-" + stamp
-	if _, err := st.CreateItem(ctx, known, "Known part", "spare_part", "bulk", "pcs", 0, nil, nil); err != nil {
+	if _, err := st.CreateItem(ctx, known, "Known part", "spare_part", "bulk", "pcs", 0, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	alerts := &fakeAlerts{}

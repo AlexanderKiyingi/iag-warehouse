@@ -269,24 +269,71 @@ type movementInput struct {
 }
 
 type LowStockItem struct {
-	ItemID  uuid.UUID `json:"item_id"`
-	SKU     string    `json:"sku"`
-	Name    string    `json:"name"`
-	Qty     float64   `json:"qty"`
-	MinQty  float64   `json:"min_qty"`
-	BinID   uuid.UUID `json:"bin_id"`
-	BinCode string    `json:"bin_code"`
+	ItemID uuid.UUID `json:"item_id"`
+	SKU    string    `json:"sku"`
+	Name   string    `json:"name"`
+	UOM    string    `json:"uom"`
+	Qty    float64   `json:"qty"`
+	MinQty float64   `json:"min_qty"`
+	// MaxQty is wh_items.max_qty, 0 when the item has no maximum set.
+	MaxQty float64 `json:"max_qty"`
+	// ReorderQty is how much to buy: up to max_qty when one is set above the
+	// current quantity, else back up to min_qty. Never negative.
+	ReorderQty float64 `json:"reorder_qty"`
+	// Department is who a restock is charged to: the item's own department
+	// when set, else the department that drew the most of it on posted issues
+	// in the last 90 days, else "".
+	Department string    `json:"department"`
+	BinID      uuid.UUID `json:"bin_id"`
+	BinCode    string    `json:"bin_code"`
 }
+
+// LowStockReorderQty is the quantity procurement should requisition for an item
+// that has fallen below its minimum: fill to the maximum when one is set above
+// what is on hand, otherwise back up to the minimum. Never negative.
+func LowStockReorderQty(qty, minQty, maxQty float64) float64 {
+	need := minQty - qty
+	if maxQty > qty {
+		need = maxQty - qty
+	}
+	if need < 0 {
+		return 0
+	}
+	return need
+}
+
+// lowStockDepartmentWindow is how far back the issue history is read when an
+// item has no department of its own.
+const lowStockDepartmentWindow = "90 days"
 
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT i.id, i.sku, i.name, COALESCE(SUM(b.qty), 0), i.min_qty, b.bin_id, bn.code
-		FROM wh_items i
-		JOIN wh_stock_balances b ON b.item_id = i.id AND b.status = 'available'
-		JOIN wh_bins bn ON bn.id = b.bin_id
-		WHERE i.min_qty > 0
-		GROUP BY i.id, i.sku, i.name, i.min_qty, b.bin_id, bn.code
-		HAVING COALESCE(SUM(b.qty), 0) < i.min_qty`)
+		WITH low AS (
+			SELECT i.id, i.sku, i.name, i.uom, COALESCE(SUM(b.qty), 0) AS qty, i.min_qty,
+			       COALESCE(i.max_qty, 0) AS max_qty, TRIM(i.department) AS department,
+			       b.bin_id, bn.code
+			FROM wh_items i
+			JOIN wh_stock_balances b ON b.item_id = i.id AND b.status = 'available'
+			JOIN wh_bins bn ON bn.id = b.bin_id
+			WHERE i.min_qty > 0
+			GROUP BY i.id, i.sku, i.name, i.uom, i.min_qty, i.max_qty, i.department, b.bin_id, bn.code
+			HAVING COALESCE(SUM(b.qty), 0) < i.min_qty
+		)
+		SELECT low.id, low.sku, low.name, low.uom, low.qty, low.min_qty, low.max_qty,
+		       COALESCE(NULLIF(low.department, ''), (
+		           SELECT TRIM(iss.department)
+		           FROM wh_issue_lines l
+		           JOIN wh_issues iss ON iss.id = l.issue_id
+		           WHERE l.item_id = low.id
+		             AND iss.status = 'posted'
+		             AND iss.posted_at >= NOW() - $1::interval
+		             AND COALESCE(TRIM(iss.department), '') <> ''
+		           GROUP BY TRIM(iss.department)
+		           ORDER BY SUM(l.qty) DESC, TRIM(iss.department)
+		           LIMIT 1
+		       ), '') AS department,
+		       low.bin_id, low.code
+		FROM low`, lowStockDepartmentWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -294,9 +341,11 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	var out []LowStockItem
 	for rows.Next() {
 		var row LowStockItem
-		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.Qty, &row.MinQty, &row.BinID, &row.BinCode); err != nil {
+		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.UOM, &row.Qty, &row.MinQty, &row.MaxQty,
+			&row.Department, &row.BinID, &row.BinCode); err != nil {
 			return nil, err
 		}
+		row.ReorderQty = LowStockReorderQty(row.Qty, row.MinQty, row.MaxQty)
 		out = append(out, row)
 	}
 	return out, rows.Err()

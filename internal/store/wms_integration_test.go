@@ -96,7 +96,7 @@ func newFixture(t *testing.T, s *Store, ctx context.Context) fixture {
 	if err != nil {
 		t.Fatalf("pick bin: %v", err)
 	}
-	item, err := s.CreateItem(ctx, "SKU-"+sfx, "Test Coffee", "raw_material", "bulk", "kg", 0, nil, nil)
+	item, err := s.CreateItem(ctx, "SKU-"+sfx, "Test Coffee", "raw_material", "bulk", "kg", 0, nil, "", nil)
 	if err != nil {
 		t.Fatalf("item: %v", err)
 	}

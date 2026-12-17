@@ -196,10 +196,10 @@ func (s *Store) SetItemStatus(ctx context.Context, id uuid.UUID, status string) 
 	err := s.pool.QueryRow(ctx, `
 		UPDATE wh_items SET status = $2, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, status, attrs, created_at, updated_at`,
+		RETURNING id, sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, status, attrs, created_at, updated_at`,
 		id, status,
 	).Scan(&item.ID, &item.SKU, &item.Name, &item.MaterialClass, &item.TrackingMode, &item.UOM,
-		&item.MinQty, &item.MaxQty, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
+		&item.MinQty, &item.MaxQty, &item.Department, &item.Status, &item.Attrs, &item.CreatedAt, &item.UpdatedAt)
 	if err == pgx.ErrNoRows {
 		return item, ErrNotFound
 	}
