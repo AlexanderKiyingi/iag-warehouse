@@ -289,6 +289,11 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			admin.GET("/departments/enforce", api.GetDepartmentMode)
 			admin.POST("/departments/enforce", appmw.RequirePermission("warehouse.adjust_stock"), api.SetDepartmentMode)
 		}
+		// Resend every item to the services that follow the item list. A
+		// write (it queues events), so it needs item-change rights on top of
+		// the admin group's read.
+		v1.POST("/admin/items/republish", appmw.RequirePermission("warehouse.admin.read"),
+			appmw.RequirePermission("warehouse.change_item"), api.RepublishItems)
 	}
 
 	return r
