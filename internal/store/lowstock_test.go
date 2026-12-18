@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 // The low-stock job feeds procurement's restock requisitions, so each event
@@ -80,7 +82,7 @@ func TestListLowStockCarriesRestockDetails(t *testing.T) {
 	issue("Old"+f.suffix, 50)
 
 	got := findLowStock(t, s, ctx, f)
-	if got.Qty != 52 || got.MinQty != 100 || got.MaxQty != 150 || got.ReorderQty != 98 {
+	if got.Qty != 52 || got.MinQty != 100 || got.MaxQty == nil || *got.MaxQty != 150 || got.ReorderQty != 98 {
 		t.Fatalf("levels: qty=%v min=%v max=%v reorder=%v, want 52/100/150/98", got.Qty, got.MinQty, got.MaxQty, got.ReorderQty)
 	}
 	if got.Name != "Test Coffee" || got.UOM != "kg" || got.BinCode != f.bulkBin.Code {
@@ -99,8 +101,8 @@ func TestListLowStockCarriesRestockDetails(t *testing.T) {
 	if item.Department != "Production" {
 		t.Fatalf("patched department = %q, want trimmed %q", item.Department, "Production")
 	}
-	if got := findLowStock(t, s, ctx, f); got.Department != "Production" {
-		t.Fatalf("department = %q, want the item's own %q", got.Department, "Production")
+	if got := findLowStock(t, s, ctx, f); got.Department != "Production" || got.StockDepartment != "Production" {
+		t.Fatalf("department = %q stock_department = %q, want the item's own %q", got.Department, got.StockDepartment, "Production")
 	}
 	if read, err := s.GetItem(ctx, f.item.ID); err != nil || read.Department != "Production" {
 		t.Fatalf("get item lost department: %v %q", err, read.Department)
@@ -113,8 +115,8 @@ func TestListLowStockCarriesRestockDetails(t *testing.T) {
 		t.Fatalf("clear department: %v", err)
 	}
 	got = findLowStock(t, s, ctx, f)
-	if got.Department != fleet || got.ReorderQty != 48 {
-		t.Fatalf("after clear: department=%q reorder=%v, want %q/48", got.Department, got.ReorderQty, fleet)
+	if got.Department != fleet || got.ReorderQty != 48 || got.MaxQty != nil {
+		t.Fatalf("after clear: department=%q reorder=%v max=%v, want %q/48/nil", got.Department, got.ReorderQty, got.MaxQty, fleet)
 	}
 }
 
@@ -127,8 +129,8 @@ func TestListLowStockNoHistoryGivesEmptyDepartment(t *testing.T) {
 	}
 	f.seed(t, s, ctx, f.bulkBin.Code, 4, 1)
 	got := findLowStock(t, s, ctx, f)
-	if got.Department != "" || got.MaxQty != 0 || got.ReorderQty != 6 {
-		t.Fatalf("department=%q max=%v reorder=%v, want \"\"/0/6", got.Department, got.MaxQty, got.ReorderQty)
+	if got.Department != "" || got.StockDepartment != "" || got.MaxQty != nil || got.ReorderQty != 6 {
+		t.Fatalf("department=%q stock_department=%q max=%v reorder=%v, want \"\"/\"\"/nil/6", got.Department, got.StockDepartment, got.MaxQty, got.ReorderQty)
 	}
 }
 
@@ -150,5 +152,123 @@ func TestCreateItemStoresDepartment(t *testing.T) {
 		if it.ID == item.ID && it.Department != "Quality" {
 			t.Fatalf("list lost department: %q", it.Department)
 		}
+	}
+}
+
+func lowStockHas(t *testing.T, s *Store, ctx context.Context, itemID uuid.UUID) bool {
+	t.Helper()
+	rows, err := s.ListLowStock(ctx)
+	if err != nil {
+		t.Fatalf("list low stock: %v", err)
+	}
+	for _, r := range rows {
+		if r.ItemID == itemID {
+			return true
+		}
+	}
+	return false
+}
+
+// The minimum is on the item's total, not per bin: short in one bin but
+// stocked in another is not low.
+func TestListLowStockSumsAcrossBins(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	minQ := 10.0
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{MinQty: &minQ}); err != nil {
+		t.Fatalf("set min: %v", err)
+	}
+	f.seed(t, s, ctx, f.bulkBin.Code, 7, 1)
+	f.seed(t, s, ctx, f.pickBin.Code, 4, 1)
+	if lowStockHas(t, s, ctx, f.item.ID) {
+		t.Fatal("reported low with 11 on hand across two bins (minimum 10)")
+	}
+
+	// Below in total: reported once, at the total, naming the fuller bin.
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_stock_balances SET qty = 2 WHERE item_id = $1 AND bin_id = $2`, f.item.ID, f.pickBin.ID); err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	rows, err := s.ListLowStock(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	var hits []LowStockItem
+	for _, r := range rows {
+		if r.ItemID == f.item.ID {
+			hits = append(hits, r)
+		}
+	}
+	if len(hits) != 1 {
+		t.Fatalf("reported %d times, want once per item", len(hits))
+	}
+	got := hits[0]
+	if got.Qty != 9 || got.ReorderQty != 1 || got.BinCode != f.bulkBin.Code || got.BinID == nil || *got.BinID != f.bulkBin.ID {
+		t.Fatalf("qty=%v reorder=%v bin=%q, want 9/1/%q", got.Qty, got.ReorderQty, got.BinCode, f.bulkBin.Code)
+	}
+}
+
+// Reserved, held and damaged stock cannot be issued, so it does not count.
+func TestListLowStockCountsOnlyFreeStock(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	minQ := 10.0
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{MinQty: &minQ}); err != nil {
+		t.Fatalf("set min: %v", err)
+	}
+	f.seed(t, s, ctx, f.bulkBin.Code, 12, 1)
+	if lowStockHas(t, s, ctx, f.item.ID) {
+		t.Fatal("reported low with 12 free (minimum 10)")
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_stock_balances SET reserved = 5 WHERE item_id = $1`, f.item.ID); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	if got := findLowStock(t, s, ctx, f); got.Qty != 7 {
+		t.Fatalf("qty = %v, want 7 (12 on hand less 5 reserved)", got.Qty)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_stock_balances SET reserved = 0, status = 'hold' WHERE item_id = $1`, f.item.ID); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	if got := findLowStock(t, s, ctx, f); got.Qty != 0 || got.BinCode != "" || got.BinID != nil {
+		t.Fatalf("held stock counted: qty=%v bin=%q", got.Qty, got.BinCode)
+	}
+}
+
+// An item with a minimum and no stock rows at all is the most out of stock
+// there is.
+func TestListLowStockIncludesItemsNeverStocked(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	minQ := 3.0
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{MinQty: &minQ}); err != nil {
+		t.Fatalf("set min: %v", err)
+	}
+	got := findLowStock(t, s, ctx, f)
+	if got.Qty != 0 || got.ReorderQty != 3 || got.BinCode != "" || got.BinID != nil {
+		t.Fatalf("qty=%v reorder=%v bin=%q, want 0/3/\"\"", got.Qty, got.ReorderQty, got.BinCode)
+	}
+}
+
+// Only active items are restocked: draft, restricted, obsolete and blocked
+// ones are not.
+func TestListLowStockOnlyActiveItems(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	minQ := 3.0
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{MinQty: &minQ}); err != nil {
+		t.Fatalf("set min: %v", err)
+	}
+	for _, st := range []string{"draft", "restricted", "obsolete", "blocked"} {
+		if _, err := s.pool.Exec(ctx, `UPDATE wh_items SET status = $2 WHERE id = $1`, f.item.ID, st); err != nil {
+			t.Fatalf("set status %s: %v", st, err)
+		}
+		if lowStockHas(t, s, ctx, f.item.ID) {
+			t.Fatalf("%s item reported low", st)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_items SET status = 'active' WHERE id = $1`, f.item.ID); err != nil {
+		t.Fatalf("reactivate: %v", err)
+	}
+	if !lowStockHas(t, s, ctx, f.item.ID) {
+		t.Fatal("active item not reported")
 	}
 }

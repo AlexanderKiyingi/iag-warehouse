@@ -273,19 +273,31 @@ type LowStockItem struct {
 	SKU    string    `json:"sku"`
 	Name   string    `json:"name"`
 	UOM    string    `json:"uom"`
-	Qty    float64   `json:"qty"`
-	MinQty float64   `json:"min_qty"`
-	// MaxQty is wh_items.max_qty, 0 when the item has no maximum set.
-	MaxQty float64 `json:"max_qty"`
+	// Qty is the item's free stock across every bin: on-hand in 'available'
+	// balances less what open pick lists have reserved. Stock on hold or
+	// damaged cannot be issued, and reserved stock is already promised, so
+	// neither counts towards the minimum. 0 when the item has no stock at all.
+	Qty    float64 `json:"qty"`
+	MinQty float64 `json:"min_qty"`
+	// MaxQty is wh_items.max_qty, nil when the item has no maximum set (a
+	// stored 0 counts as none).
+	MaxQty *float64 `json:"max_qty"`
 	// ReorderQty is how much to buy: up to max_qty when one is set above the
 	// current quantity, else back up to min_qty. Never negative.
 	ReorderQty float64 `json:"reorder_qty"`
 	// Department is who a restock is charged to: the item's own department
 	// when set, else the department that drew the most of it on posted issues
 	// in the last 90 days, else "".
-	Department string    `json:"department"`
-	BinID      uuid.UUID `json:"bin_id"`
-	BinCode    string    `json:"bin_code"`
+	Department string `json:"department"`
+	// StockDepartment is the department whose stock pool is low. Stock is not
+	// split by department yet, so this is the item's own department (trimmed),
+	// "" meaning General.
+	StockDepartment string `json:"stock_department"`
+	// BinID/BinCode name the bin holding the most of the item, for the stores
+	// desk to look in. The check itself is on the item's total across bins.
+	// Nil/"" when the item has no stock anywhere.
+	BinID   *uuid.UUID `json:"bin_id"`
+	BinCode string     `json:"bin_code"`
 }
 
 // LowStockReorderQty is the quantity procurement should requisition for an item
@@ -306,18 +318,40 @@ func LowStockReorderQty(qty, minQty, maxQty float64) float64 {
 // item has no department of its own.
 const lowStockDepartmentWindow = "90 days"
 
+// ListLowStock returns every active item with a minimum whose free stock,
+// summed over all bins, is below that minimum — including items with no stock
+// rows at all. Draft, restricted, obsolete and blocked items are left out:
+// they are not to be restocked automatically.
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH low AS (
-			SELECT i.id, i.sku, i.name, i.uom, COALESCE(SUM(b.qty), 0) AS qty, i.min_qty,
-			       COALESCE(i.max_qty, 0) AS max_qty, TRIM(i.department) AS department,
-			       b.bin_id, bn.code
+		WITH per_bin AS (
+			SELECT b.item_id, b.bin_id,
+			       SUM(b.qty) AS on_hand,
+			       SUM(GREATEST(b.qty - b.reserved, 0)) AS free
+			FROM wh_stock_balances b
+			WHERE b.status = 'available'
+			GROUP BY b.item_id, b.bin_id
+		),
+		totals AS (
+			SELECT item_id, SUM(free) AS qty FROM per_bin GROUP BY item_id
+		),
+		top_bin AS (
+			SELECT DISTINCT ON (p.item_id) p.item_id, p.bin_id, bn.code
+			FROM per_bin p
+			JOIN wh_bins bn ON bn.id = p.bin_id
+			WHERE p.on_hand > 0
+			ORDER BY p.item_id, p.on_hand DESC, bn.code
+		),
+		low AS (
+			SELECT i.id, i.sku, i.name, i.uom, COALESCE(t.qty, 0) AS qty, i.min_qty,
+			       NULLIF(i.max_qty, 0) AS max_qty, TRIM(i.department) AS department,
+			       tb.bin_id, COALESCE(tb.code, '') AS code
 			FROM wh_items i
-			JOIN wh_stock_balances b ON b.item_id = i.id AND b.status = 'available'
-			JOIN wh_bins bn ON bn.id = b.bin_id
+			LEFT JOIN totals t ON t.item_id = i.id
+			LEFT JOIN top_bin tb ON tb.item_id = i.id
 			WHERE i.min_qty > 0
-			GROUP BY i.id, i.sku, i.name, i.uom, i.min_qty, i.max_qty, i.department, b.bin_id, bn.code
-			HAVING COALESCE(SUM(b.qty), 0) < i.min_qty
+			  AND i.status = 'active'
+			  AND COALESCE(t.qty, 0) < i.min_qty
 		)
 		SELECT low.id, low.sku, low.name, low.uom, low.qty, low.min_qty, low.max_qty,
 		       COALESCE(NULLIF(low.department, ''), (
@@ -332,8 +366,10 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		           ORDER BY SUM(l.qty) DESC, TRIM(iss.department)
 		           LIMIT 1
 		       ), '') AS department,
+		       low.department AS stock_department,
 		       low.bin_id, low.code
-		FROM low`, lowStockDepartmentWindow)
+		FROM low
+		ORDER BY low.sku, low.id`, lowStockDepartmentWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -342,10 +378,14 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	for rows.Next() {
 		var row LowStockItem
 		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.UOM, &row.Qty, &row.MinQty, &row.MaxQty,
-			&row.Department, &row.BinID, &row.BinCode); err != nil {
+			&row.Department, &row.StockDepartment, &row.BinID, &row.BinCode); err != nil {
 			return nil, err
 		}
-		row.ReorderQty = LowStockReorderQty(row.Qty, row.MinQty, row.MaxQty)
+		maxQty := 0.0
+		if row.MaxQty != nil {
+			maxQty = *row.MaxQty
+		}
+		row.ReorderQty = LowStockReorderQty(row.Qty, row.MinQty, maxQty)
 		out = append(out, row)
 	}
 	return out, rows.Err()
