@@ -69,6 +69,7 @@ func (a *API) SetItemStatus(c *gin.Context) {
 		storeErr(c, err)
 		return
 	}
+	a.publishItem(c.Request.Context(), item)
 
 	// Taking a part out of circulation, or putting one back, is the kind of
 	// decision somebody asks about six months later. Record who and why.

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -8,9 +9,42 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"iag-warehouse/backend/internal/events"
 	"iag-warehouse/backend/internal/models"
 	"iag-warehouse/backend/internal/store"
 )
+
+// publishItem tells the other services an item now looks like this
+// (warehouse.item.upserted). Warehouse owns the stock-item list; procurement
+// and fleet link their rows to it by item id. Queued in the outbox, so a
+// Kafka outage delays it rather than losing it; RepublishItems covers a write
+// whose event never got queued.
+func (a *API) publishItem(ctx context.Context, item models.Item) {
+	if a.Bus == nil {
+		return
+	}
+	a.Bus.Publish(ctx, events.TypeItemUpserted, events.ItemUpsertedData(item), item.ID.String())
+}
+
+// RepublishItems handles POST /admin/items/republish: one
+// warehouse.item.upserted per item, so a service that starts following the
+// item list (or missed events) can catch up. Consumers upsert, so sending an
+// item twice is harmless.
+func (a *API) RepublishItems(c *gin.Context) {
+	if a.Bus == nil || !a.Bus.Enabled() {
+		conflict(c, "the event bus is off (EVENT_BUS_ENABLED / KAFKA_BROKERS), so nothing can be sent")
+		return
+	}
+	items, err := a.Store.ListItems(c.Request.Context(), "", "")
+	if err != nil {
+		storeErr(c, err)
+		return
+	}
+	for _, item := range items {
+		a.publishItem(c.Request.Context(), item)
+	}
+	ok(c, gin.H{"published": len(items)})
+}
 
 func (a *API) ListItems(c *gin.Context) {
 	// Exact-SKU lookup: services that key parts by SKU (e.g. iag-fleet
@@ -107,6 +141,7 @@ func (a *API) CreateItem(c *gin.Context) {
 		if err != nil {
 			return http.StatusInternalServerError, gin.H{"error": err.Error()}
 		}
+		a.publishItem(c.Request.Context(), item)
 		return http.StatusCreated, item
 	})
 }
@@ -212,6 +247,7 @@ func (a *API) PatchItem(c *gin.Context) {
 		storeErr(c, err)
 		return
 	}
+	a.publishItem(c.Request.Context(), item)
 	ok(c, item)
 }
 

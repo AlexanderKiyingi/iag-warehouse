@@ -269,6 +269,11 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			// is actually on, and what it has missed if it is not.
 			admin.GET("/valuation-health", api.ValuationHealth)
 		}
+		// Resend every item to the services that follow the item list. A
+		// write (it queues events), so it needs item-change rights on top of
+		// the admin group's read.
+		v1.POST("/admin/items/republish", appmw.RequirePermission("warehouse.admin.read"),
+			appmw.RequirePermission("warehouse.change_item"), api.RepublishItems)
 	}
 
 	return r
