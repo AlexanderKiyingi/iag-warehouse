@@ -23,7 +23,7 @@
 - [ ] Post receipt → balance updated → `warehouse.receipt.posted` on outbox
 - [ ] Procurement GRN Posted → draft receipt created (Kafka)
 - [ ] Pick confirm → `warehouse.pick.confirmed` emitted
-- [ ] Low-stock scan: set `LOW_STOCK_SCAN_EVERY=24h` on the service (runs inside the server, one replica at a time), or run `go run ./cmd/jobs/lowstock` from a scheduler
+- [ ] Low-stock scan: set `LOW_STOCK_SCAN_EVERY=24h` on the service (runs inside the server, one replica at a time), or run `go run ./cmd/jobs/lowstock` from a scheduler. Both share one advisory lock and the `wh_low_stock_scan.last_run_at` record (claimed before anything is published, so a failure never resends); the job skips if a scan started under an hour ago. An item counts as low on its total free stock across all bins, active items only
 
 ## Operations
 

@@ -263,7 +263,7 @@ Called by MES completion handlers or Kafka consumer. Consumption deducts RM from
 | `warehouse.production.output` | FG receipt | `batch_business_id`, `sku`, `qty`, `bin_code` |
 | `warehouse.pick.confirmed` | Pick confirmed | `pick_list_id`, `order_ref?`, `lines[]` |
 | `warehouse.asset.checked_out` | Equipment leaves bin | `asset_tag`, `to_department`, `custodian` |
-| `warehouse.stock.below_minimum` | Spare/consumable reorder | `item_id`, `sku`, `qty`, `min_qty` |
+| `warehouse.stock.below_minimum` | Spare/consumable reorder | `item_id`, `sku`, `qty`, `min_qty`, `stock_department` (see PLATFORM_INTEGRATION.md) |
 
 ### 7.2 Consumed
 

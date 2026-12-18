@@ -24,9 +24,9 @@ type lowStockScanView struct {
 
 func (a *API) lowStockScanView(s store.LowStockScanSetting) lowStockScanView {
 	v := lowStockScanView{
-		EveryHours:   int(lowstock.Interval(s.EveryHours, a.Cfg.LowStockScanEvery) / time.Hour),
+		EveryHours:   wholeHoursUp(lowstock.Interval(s.EveryHours, a.Cfg.LowStockScanEvery)),
 		Source:       "default",
-		DefaultHours: int(a.Cfg.LowStockScanEvery / time.Hour),
+		DefaultHours: wholeHoursUp(a.Cfg.LowStockScanEvery),
 		LastRunAt:    s.LastRunAt,
 		LastItems:    s.LastItems,
 		UpdatedAt:    s.UpdatedAt,
@@ -35,6 +35,17 @@ func (a *API) lowStockScanView(s store.LowStockScanSetting) lowStockScanView {
 		v.Source = "settings"
 	}
 	return v
+}
+
+// wholeHoursUp shows an interval as whole hours, rounding any part-hour up.
+// The Inventory app reads every_hours/default_hours as integer hours and shows
+// 0 as "Off", so an env default such as 30m or 90m must never round down —
+// 30m would read as "Off" while scans run. Zero stays zero (off).
+func wholeHoursUp(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int((d + time.Hour - 1) / time.Hour)
 }
 
 // GetLowStockScan — GET /settings/low-stock-scan.

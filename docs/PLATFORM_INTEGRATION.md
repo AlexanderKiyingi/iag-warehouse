@@ -46,7 +46,7 @@ Compose: `UPSTREAM_WAREHOUSE=http://warehouse:4005` on `api-gateway`.
 | `warehouse.pick.confirmed` | Pick list confirmed |
 | `warehouse.asset.checked_out` | Equipment custody transfer |
 | `warehouse.asset.disposed` | Asset disposal executed (carries `asset_tag`, `method`, `proceeds`, `currency`, optional `book_value`) — iag-finance books the gain/loss |
-| `warehouse.stock.below_minimum` | Low-stock job |
+| `warehouse.stock.below_minimum` | Low-stock scan: an active item whose free stock summed over all bins (available status, less reservations) is under `min_qty`, including items with no stock at all. Carries `item_id`, `sku`, `name`, `uom`, `qty`, `min_qty`, `max_qty` (omitted when no maximum is set), `reorder_qty`, `department` (who to charge), `stock_department` (whose stock pool is low; `""` = General) and `bin_code` (the bin holding the most, `""` when none) |
 | `warehouse.movement.posted` | Inventory handoff (Phase 4 bridge) |
 
 ## Kafka — consumed

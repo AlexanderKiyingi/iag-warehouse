@@ -41,9 +41,18 @@ func main() {
 	st.SetEventBus(bus)
 	defer bus.Close()
 
-	n, err := lowstock.Scan(ctx, st, bus, outboxStore)
+	// Same advisory lock and run record as the server's scheduled scan, so a
+	// scheduler run never doubles up with a replica's and the server's next
+	// scan counts its interval from this one.
+	ran, n, err := lowstock.RunOnce(ctx, pool, time.Now(), func(c context.Context) (int, error) {
+		return lowstock.Scan(c, st, bus, outboxStore)
+	})
 	if err != nil {
 		log.Fatalf("%v", err)
+	}
+	if !ran {
+		log.Printf("low stock job: skipped — another scan is running or one started less than %s ago", lowstock.MinGap)
+		os.Exit(0)
 	}
 
 	if bus.Enabled() {
