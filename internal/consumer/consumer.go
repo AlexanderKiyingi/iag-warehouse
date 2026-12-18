@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
+	"iag-warehouse/backend/internal/finitems"
 	"iag-warehouse/backend/internal/hrdept"
 	"iag-warehouse/backend/internal/store"
 )
@@ -33,6 +34,11 @@ type Config struct {
 	DLQTopic string
 	// AutoMESProductionPost — see config.Config.AutoMESProductionPost.
 	AutoMESProductionPost bool
+	// FinanceTopic carries finance.stock_item.*; it is read, and those events
+	// applied to wh_items, only when ItemsFollowFinance is on (see
+	// config.Config.ItemsFollowFinance).
+	FinanceTopic       string
+	ItemsFollowFinance bool
 	// Alerts raises warehouse.alert.raised for the stores desk (events.Bus).
 	// Nil disables alerts; unmatched GRN lines are still logged and noted.
 	Alerts Alerter
@@ -79,7 +85,11 @@ func (c *Consumer) Run(ctx context.Context) error {
 		log.Printf("warehouse consumer: KAFKA_BROKERS unset — skipping")
 		return nil
 	}
-	topics := uniqueTopics(c.cfg.CommercialTopic, c.cfg.ProductionTopic, c.cfg.QualityTopic, c.cfg.OperationsTopic, c.cfg.SupplyChainTopic, c.cfg.HRTopic)
+	financeTopic := ""
+	if c.cfg.ItemsFollowFinance {
+		financeTopic = c.cfg.FinanceTopic
+	}
+	topics := uniqueTopics(c.cfg.CommercialTopic, c.cfg.ProductionTopic, c.cfg.QualityTopic, c.cfg.OperationsTopic, c.cfg.SupplyChainTopic, c.cfg.HRTopic, financeTopic)
 	if len(topics) == 0 {
 		return nil
 	}
@@ -164,6 +174,11 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleDispatchCreated(ctx, data)
 	case hrdept.EventCreated, hrdept.EventUpdated, hrdept.EventDeactivated, hrdept.EventReactivated:
 		return c.handleDepartment(ctx, eventType, data)
+	case finitems.EventCreated, finitems.EventUpdated, finitems.EventStatusChanged:
+		if !c.cfg.ItemsFollowFinance {
+			return nil
+		}
+		return c.handleFinanceItem(ctx, eventType, data)
 	default:
 		return nil
 	}
@@ -179,6 +194,26 @@ func (c *Consumer) handleDepartment(ctx context.Context, eventType string, data 
 		return platformevents.Permanent(fmt.Errorf("%s: %w", eventType, err))
 	}
 	return c.store.UpsertDepartment(ctx, d)
+}
+
+// handleFinanceItem applies one finance stock item to wh_items. Every event
+// carries the whole item, so created, updated and status_changed are applied
+// the same way; replays are deduped on the event id and the apply itself
+// writes nothing when the row already matches. An event with no id or code
+// cannot be keyed and goes to the DLQ.
+func (c *Consumer) handleFinanceItem(ctx context.Context, eventType string, data map[string]any) error {
+	fi, err := finitems.FromMap(data)
+	if err != nil {
+		return platformevents.Permanent(fmt.Errorf("%s: %w", eventType, err))
+	}
+	outcome, err := c.store.ApplyFinanceItem(ctx, fi)
+	if err != nil {
+		return err
+	}
+	if outcome != store.FinanceItemUnchanged {
+		log.Printf("warehouse consumer: finance item %s %s", fi.Code, outcome)
+	}
+	return nil
 }
 
 func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) error {

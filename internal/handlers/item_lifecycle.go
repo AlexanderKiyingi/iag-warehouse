@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"iag-warehouse/backend/internal/finitems"
 	"iag-warehouse/backend/internal/middleware"
 	"iag-warehouse/backend/internal/models"
 )
@@ -62,6 +63,11 @@ func (a *API) SetItemStatus(c *gin.Context) {
 	before, err := a.Store.GetItem(c.Request.Context(), id)
 	if err != nil {
 		storeErr(c, err)
+		return
+	}
+	if a.Cfg != nil && a.Cfg.ItemsCreatedInFinance && before.Status != body.Status &&
+		!finitems.StatusChangeAllowed(before.Status, body.Status) {
+		c.JSON(http.StatusConflict, gin.H{"error": "Whether an item is in use is decided in Finance now (draft, active, retired). Warehouse can still restrict or block an item, and lift that hold."})
 		return
 	}
 	item, err := a.Store.SetItemStatus(c.Request.Context(), id, body.Status)
