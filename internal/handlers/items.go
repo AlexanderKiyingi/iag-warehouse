@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"iag-warehouse/backend/internal/events"
+	"iag-warehouse/backend/internal/finitems"
 	"iag-warehouse/backend/internal/models"
 	"iag-warehouse/backend/internal/store"
 )
@@ -73,7 +74,15 @@ func (a *API) ListItems(c *gin.Context) {
 	ok(c, gin.H{"items": items})
 }
 
+// itemsCreatedInFinance is the refusal once finance is the only place items
+// are made (ITEMS_CREATED_IN_FINANCE).
+const itemsCreatedInFinance = "Stock items are created and named in Finance now. Ask for a new item with Request new item in Finance; it appears here once Finance adds it."
+
 func (a *API) CreateItem(c *gin.Context) {
+	if a.Cfg != nil && a.Cfg.ItemsCreatedInFinance {
+		c.JSON(http.StatusConflict, gin.H{"error": itemsCreatedInFinance})
+		return
+	}
 	var body struct {
 		SKU           string         `json:"sku"`
 		Name          string         `json:"name"`
@@ -187,6 +196,12 @@ func (a *API) PatchItem(c *gin.Context) {
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
 		return
+	}
+	if a.Cfg != nil && a.Cfg.ItemsCreatedInFinance {
+		if owned := finitems.FinanceOwned(body.SKU != nil, body.Name != nil, body.UOM != nil, body.MaterialClass != nil, body.Category != nil); len(owned) > 0 {
+			c.JSON(http.StatusConflict, gin.H{"error": "Finance owns " + strings.Join(owned, ", ") + " for stock items; change them in Finance. Tracking, min/max, department and notes are still edited here."})
+			return
+		}
 	}
 	// A category change is checked here; unlike create, it fills no defaults,
 	// because the item's class and tracking are already set and may hold stock.

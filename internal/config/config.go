@@ -70,6 +70,23 @@ type Config struct {
 	// handoffs — otherwise the same batch can post twice. Default true for
 	// back-compat; set AUTO_MES_PRODUCTION_POST=false. See docs/INVENTORY_CROSS_SERVICE.md.
 	AutoMESProductionPost bool
+	// ItemsFollowFinance makes wh_items follow finance's stock item master:
+	// the consumer reads finance.stock_item.* on KafkaFinanceTopic and
+	// creates or updates items by finance's id or SKU (migration 045).
+	// Default off; ITEMS_FOLLOW_FINANCE=true. Switch it on before finance's
+	// one-time import runs, so the items finance creates from warehouse's
+	// list are linked as they arrive.
+	ItemsFollowFinance bool
+	// ItemsCreatedInFinance closes warehouse's own item editing once finance
+	// is the only place items are made: POST /items is refused, and PATCH
+	// /items/:id refuses sku, name, uom, material_class and category;
+	// /items/:id/status keeps only the restricted/blocked holds. Default off;
+	// ITEMS_CREATED_IN_FINANCE=true, after ItemsFollowFinance has linked the
+	// list.
+	ItemsCreatedInFinance bool
+	// KafkaFinanceTopic carries finance.stock_item.* (KAFKA_FINANCE_TOPIC,
+	// default iag.finance). Read only while ItemsFollowFinance is on.
+	KafkaFinanceTopic string
 	// BaseCurrency stamps the valuation figures on movement events. Default UGX.
 	BaseCurrency string
 	// LowStockScanEvery is the default low-stock scan interval
@@ -158,6 +175,10 @@ func Load() (*Config, error) {
 		InventoryCostingEnabled: strings.EqualFold(os.Getenv("INVENTORY_COSTING_ENABLED"), "true"),
 		// Default on: only an explicit "false" disables Kafka auto production posts.
 		AutoMESProductionPost: !strings.EqualFold(os.Getenv("AUTO_MES_PRODUCTION_POST"), "false"),
+		// Both default off: only a literal "true" turns them on.
+		ItemsFollowFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_FOLLOW_FINANCE")), "true"),
+		ItemsCreatedInFinance: strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_CREATED_IN_FINANCE")), "true"),
+		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
 		BaseCurrency:          getenv("BASE_CURRENCY", "UGX"),
 		// Both segregation-of-duties gates default ON: they are only disabled by
 		// an explicit "false", never by an unset variable.

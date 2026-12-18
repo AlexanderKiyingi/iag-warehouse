@@ -128,6 +128,8 @@ func main() {
 			HRTopic:               cfg.KafkaHRTopic,
 			DLQTopic:              cfg.KafkaDLQTopic,
 			AutoMESProductionPost: cfg.AutoMESProductionPost,
+			FinanceTopic:          cfg.KafkaFinanceTopic,
+			ItemsFollowFinance:    cfg.ItemsFollowFinance,
 			Alerts:                bus,
 			AlertRecipient:        events.DefaultNotifyRecipient(),
 		}, st)
