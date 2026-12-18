@@ -108,10 +108,20 @@ func messageForStoreErr(err error) string {
 	case errors.Is(err, store.ErrNoPutawayBin):
 		return "no putaway bin available with room for this quantity"
 	case errors.Is(err, store.ErrInsufficientStock):
-		return "insufficient stock"
+		return insufficientStockMessage(err)
 	case errors.Is(err, store.ErrStockNotAvailable):
 		return "stock on QC hold or damaged"
 	default:
 		return err.Error()
 	}
+}
+
+// insufficientStockMessage names the department whose stock ran short when
+// the store said so, and is "insufficient stock" exactly as before otherwise.
+func insufficientStockMessage(err error) string {
+	var deptErr *store.InsufficientStockError
+	if errors.As(err, &deptErr) {
+		return deptErr.Error()
+	}
+	return "insufficient stock"
 }

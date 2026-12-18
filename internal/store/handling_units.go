@@ -118,9 +118,9 @@ func (s *Store) GetHandlingUnitByLPN(ctx context.Context, lpn string) (models.Ha
 
 func (s *Store) withHUContents(ctx context.Context, h models.HandlingUnit) (models.HandlingUnit, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.id, c.hu_id, c.item_id, c.lot_key, c.serial_key, c.qty, c.updated_at, i.sku, i.name
+		SELECT c.id, c.hu_id, c.item_id, c.lot_key, c.serial_key, c.qty, c.updated_at, i.sku, i.name, c.department
 		FROM wh_hu_contents c JOIN wh_items i ON i.id = c.item_id
-		WHERE c.hu_id = $1 AND c.qty > 0 ORDER BY i.sku`, h.ID)
+		WHERE c.hu_id = $1 AND c.qty > 0 ORDER BY i.sku, c.department`, h.ID)
 	if err != nil {
 		return h, err
 	}
@@ -128,7 +128,7 @@ func (s *Store) withHUContents(ctx context.Context, h models.HandlingUnit) (mode
 	h.Contents = []models.HUContent{}
 	for rows.Next() {
 		var c models.HUContent
-		if err := rows.Scan(&c.ID, &c.HUID, &c.ItemID, &c.LotKey, &c.SerialKey, &c.Qty, &c.UpdatedAt, &c.ItemSKU, &c.ItemName); err != nil {
+		if err := rows.Scan(&c.ID, &c.HUID, &c.ItemID, &c.LotKey, &c.SerialKey, &c.Qty, &c.UpdatedAt, &c.ItemSKU, &c.ItemName, &c.Department); err != nil {
 			return h, err
 		}
 		h.Contents = append(h.Contents, c)
@@ -175,8 +175,10 @@ func (s *Store) ListHandlingUnits(ctx context.Context, status, binCode string, l
 //
 // The guard is the invariant this design rests on. Free stock here means the
 // bin's balance for that key less whatever is already on other plates in the
-// same bin, so two plates can never claim the same physical sack.
-func (s *Store) AddToHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, lotKey, serialKey string, qty float64) (models.HandlingUnit, error) {
+// same bin, so two plates can never claim the same physical sack. All of it is
+// one department's stock (nil = the item's department; pointer to "" =
+// General).
+func (s *Store) AddToHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, lotKey, serialKey string, department *string, qty float64) (models.HandlingUnit, error) {
 	if qty <= 0 {
 		return models.HandlingUnit{}, fmt.Errorf("%w: qty must be greater than zero", ErrInvalidArgument)
 	}
@@ -203,13 +205,18 @@ func (s *Store) AddToHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, l
 	}
 
 	lot, serial := normalizeKeys(lotKey, serialKey)
+	dept, err := lineDepartment(ctx, tx, itemID, department)
+	if err != nil {
+		return models.HandlingUnit{}, err
+	}
 	var onHand float64
 	err = tx.QueryRow(ctx, `
 		SELECT qty FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND status = 'available'
-		FOR UPDATE`, itemID, *binID, lot, serial).Scan(&onHand)
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5
+		  AND status = 'available'
+		FOR UPDATE`, itemID, *binID, lot, serial, dept).Scan(&onHand)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return models.HandlingUnit{}, ErrInsufficientStock
+		return models.HandlingUnit{}, insufficientIn(dept, false)
 	}
 	if err != nil {
 		return models.HandlingUnit{}, err
@@ -219,21 +226,21 @@ func (s *Store) AddToHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, l
 	if err := tx.QueryRow(ctx, `
 		SELECT COALESCE(SUM(c.qty), 0)
 		FROM wh_hu_contents c JOIN wh_handling_units h ON h.id = c.hu_id
-		WHERE h.bin_id = $1 AND c.item_id = $2 AND c.lot_key = $3 AND c.serial_key = $4
+		WHERE h.bin_id = $1 AND c.item_id = $2 AND c.lot_key = $3 AND c.serial_key = $4 AND c.department = $5
 		  AND h.status IN ('open', 'closed')`,
-		*binID, itemID, lot, serial).Scan(&containerised); err != nil {
+		*binID, itemID, lot, serial, dept).Scan(&containerised); err != nil {
 		return models.HandlingUnit{}, err
 	}
 	if onHand-containerised < qty {
-		return models.HandlingUnit{}, ErrInsufficientStock
+		return models.HandlingUnit{}, insufficientIn(dept, false)
 	}
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO wh_hu_contents (hu_id, item_id, lot_key, serial_key, qty)
-		VALUES ($1,$2,$3,$4,$5)
-		ON CONFLICT (hu_id, item_id, lot_key, serial_key)
+		INSERT INTO wh_hu_contents (hu_id, item_id, lot_key, serial_key, department, qty)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (hu_id, item_id, lot_key, serial_key, department)
 		DO UPDATE SET qty = wh_hu_contents.qty + EXCLUDED.qty, updated_at = NOW()`,
-		huID, itemID, lot, serial, qty); err != nil {
+		huID, itemID, lot, serial, dept, qty); err != nil {
 		return models.HandlingUnit{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -244,7 +251,8 @@ func (s *Store) AddToHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, l
 
 // RemoveFromHandlingUnit takes stock off the plate and leaves it loose in the
 // same bin. Again nothing moves — this is the inverse bookkeeping of Add.
-func (s *Store) RemoveFromHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, lotKey, serialKey string, qty float64) (models.HandlingUnit, error) {
+// department works as in AddToHandlingUnit.
+func (s *Store) RemoveFromHandlingUnit(ctx context.Context, huID, itemID uuid.UUID, lotKey, serialKey string, department *string, qty float64) (models.HandlingUnit, error) {
 	if qty <= 0 {
 		return models.HandlingUnit{}, fmt.Errorf("%w: qty must be greater than zero", ErrInvalidArgument)
 	}
@@ -256,11 +264,15 @@ func (s *Store) RemoveFromHandlingUnit(ctx context.Context, huID, itemID uuid.UU
 	}
 	defer tx.Rollback(ctx)
 
+	dept, err := lineDepartment(ctx, tx, itemID, department)
+	if err != nil {
+		return models.HandlingUnit{}, err
+	}
 	var current float64
 	err = tx.QueryRow(ctx, `
 		SELECT qty FROM wh_hu_contents
-		WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4 FOR UPDATE`,
-		huID, itemID, lot, serial).Scan(&current)
+		WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5 FOR UPDATE`,
+		huID, itemID, lot, serial, dept).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.HandlingUnit{}, ErrNotFound
 	}
@@ -271,14 +283,15 @@ func (s *Store) RemoveFromHandlingUnit(ctx context.Context, huID, itemID uuid.UU
 		return models.HandlingUnit{}, fmt.Errorf("%w: handling unit holds %.3f", ErrInsufficientStock, current)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE wh_hu_contents SET qty = qty - $5, updated_at = NOW()
-		WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		huID, itemID, lot, serial, qty); err != nil {
+		UPDATE wh_hu_contents SET qty = qty - $6, updated_at = NOW()
+		WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		huID, itemID, lot, serial, dept, qty); err != nil {
 		return models.HandlingUnit{}, err
 	}
 	if _, err := tx.Exec(ctx, `
-		DELETE FROM wh_hu_contents WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4 AND qty = 0`,
-		huID, itemID, lot, serial); err != nil {
+		DELETE FROM wh_hu_contents
+		WHERE hu_id = $1 AND item_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5 AND qty = 0`,
+		huID, itemID, lot, serial, dept); err != nil {
 		return models.HandlingUnit{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -332,7 +345,7 @@ func (s *Store) MoveHandlingUnit(ctx context.Context, huID uuid.UUID, toBinCode 
 			SELECT h.id, t.depth + 1 FROM wh_handling_units h JOIN tree t ON h.parent_hu_id = t.id
 			WHERE t.depth < 10
 		)
-		SELECT c.hu_id, c.item_id, c.lot_key, c.serial_key, c.qty, i.sku
+		SELECT c.hu_id, c.item_id, c.lot_key, c.serial_key, c.qty, i.sku, c.department
 		FROM wh_hu_contents c
 		JOIN tree t ON t.id = c.hu_id
 		JOIN wh_items i ON i.id = c.item_id
@@ -345,11 +358,12 @@ func (s *Store) MoveHandlingUnit(ctx context.Context, huID uuid.UUID, toBinCode 
 		lotKey, serialKey string
 		qty               float64
 		sku               string
+		dept              string
 	}
 	var contents []contentRow
 	for rows.Next() {
 		var c contentRow
-		if err := rows.Scan(&c.huID, &c.itemID, &c.lotKey, &c.serialKey, &c.qty, &c.sku); err != nil {
+		if err := rows.Scan(&c.huID, &c.itemID, &c.lotKey, &c.serialKey, &c.qty, &c.sku, &c.dept); err != nil {
 			rows.Close()
 			return models.HandlingUnit{}, err
 		}
@@ -364,10 +378,10 @@ func (s *Store) MoveHandlingUnit(ctx context.Context, huID uuid.UUID, toBinCode 
 	}
 
 	for _, c := range contents {
-		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{c.itemID, *fromBin, c.lotKey, c.serialKey}, c.qty); err != nil {
+		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{c.itemID, *fromBin, c.lotKey, c.serialKey, c.dept}, c.qty); err != nil {
 			return models.HandlingUnit{}, err
 		}
-		if err := s.adjustBalanceTx(ctx, tx, balanceKey{c.itemID, toBin.ID, c.lotKey, c.serialKey}, c.qty, models.StatusAvailable); err != nil {
+		if err := s.adjustBalanceTx(ctx, tx, balanceKey{c.itemID, toBin.ID, c.lotKey, c.serialKey, c.dept}, c.qty, models.StatusAvailable); err != nil {
 			return models.HandlingUnit{}, err
 		}
 		movID, err := s.insertMovementTx(ctx, tx, movementInput{
@@ -381,6 +395,8 @@ func (s *Store) MoveHandlingUnit(ctx context.Context, huID uuid.UUID, toBinCode 
 			RefType:      refType("handling_unit"),
 			RefID:        &huID,
 			ActorID:      actorID,
+			Department:   c.dept,
+			ToDepartment: c.dept,
 		})
 		if err != nil {
 			return models.HandlingUnit{}, err

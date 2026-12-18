@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"iag-warehouse/backend/internal/deptnames"
 	"iag-warehouse/backend/internal/events"
 	"iag-warehouse/backend/internal/inventory"
 )
@@ -29,10 +30,12 @@ type Store struct {
 	// itemLifecycle gates receipts and issues on wh_items.status (migration 026).
 	// Off → status is informational, which is how every release before it behaved.
 	itemLifecycle bool
+	// depts caches HR department names (migration 044) for responses and events.
+	depts *deptNameCache
 }
 
 func New(pool *pgxpool.Pool) *Store {
-	return &Store{pool: pool, baseCurrency: "UGX"}
+	return &Store{pool: pool, baseCurrency: "UGX", depts: &deptNameCache{}}
 }
 
 // SetCosting enables weighted-average costing and sets the base currency stamped
@@ -48,6 +51,11 @@ func (s *Store) SetEventBus(bus *events.Bus) {
 	s.bus = bus
 	if bus != nil {
 		s.invBridge = inventory.NewBridge(bus)
+		// Events carry each department's HR name beside its code.
+		bus.SetDepartmentNames(func(ctx context.Context) deptnames.Namer {
+			names := s.DepartmentNames(ctx)
+			return func(code string) string { return DepartmentName(names, code) }
+		})
 	}
 }
 

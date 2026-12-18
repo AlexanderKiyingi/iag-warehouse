@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
+	"iag-warehouse/backend/internal/hrdept"
 	"iag-warehouse/backend/internal/store"
 )
 
@@ -23,6 +24,10 @@ type Config struct {
 	QualityTopic     string
 	OperationsTopic  string
 	SupplyChainTopic string
+	// HRTopic carries HR's erp.department.* events (KAFKA_HR_TOPIC, default
+	// iag.operations — the topic iag-erp publishes erp.employee.* on). When it
+	// is the same as another topic it is consumed once.
+	HRTopic string
 	// DLQTopic receives messages the handler cannot process. Empty disables it,
 	// and poison messages are logged and skipped instead.
 	DLQTopic string
@@ -74,7 +79,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 		log.Printf("warehouse consumer: KAFKA_BROKERS unset — skipping")
 		return nil
 	}
-	topics := uniqueTopics(c.cfg.CommercialTopic, c.cfg.ProductionTopic, c.cfg.QualityTopic, c.cfg.OperationsTopic, c.cfg.SupplyChainTopic)
+	topics := uniqueTopics(c.cfg.CommercialTopic, c.cfg.ProductionTopic, c.cfg.QualityTopic, c.cfg.OperationsTopic, c.cfg.SupplyChainTopic, c.cfg.HRTopic)
 	if len(topics) == 0 {
 		return nil
 	}
@@ -157,9 +162,23 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleQCBatchHeld(ctx, data)
 	case "dms.dispatch.created":
 		return c.handleDispatchCreated(ctx, data)
+	case hrdept.EventCreated, hrdept.EventUpdated, hrdept.EventDeactivated, hrdept.EventReactivated:
+		return c.handleDepartment(ctx, eventType, data)
 	default:
 		return nil
 	}
+}
+
+// handleDepartment keeps wh_departments in step with HR. Replays are safe:
+// the shared consumer dedupes on the event id (kafka_dedupe), and the upsert
+// itself ignores an event older than the stored row. An event with no code
+// cannot be keyed and goes to the DLQ.
+func (c *Consumer) handleDepartment(ctx context.Context, eventType string, data map[string]any) error {
+	d, err := hrdept.FromEvent(eventType, data)
+	if err != nil {
+		return platformevents.Permanent(fmt.Errorf("%s: %w", eventType, err))
+	}
+	return c.store.UpsertDepartment(ctx, d)
 }
 
 func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) error {
@@ -173,6 +192,10 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil)
 		return err
 	}
+	// The receiving department, when procurement sends one (the
+	// requisition's department). A line's own department wins; with neither,
+	// each line takes its item's department.
+	grnDept := firstStrField(data, "department", "dept", "requisition_department")
 	var lines []store.ReceiptLineInput
 	// Lines that cannot be tied to an item. These used to be skipped with no
 	// trace: a delivery for a mistyped or renamed SKU vanished from the
@@ -234,19 +257,49 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		// entry: while it did, a priced receipt double-counted the delivery
 		// against GR/IR. Absent on emitters predating the field → unpriced, and
 		// the weighted-average engine leaves the item's cost alone.
+		lineDept := firstStrField(m, "department", "dept", "requisition_department")
+		if lineDept == "" {
+			lineDept = grnDept
+		}
 		lines = append(lines, store.ReceiptLineInput{
 			ItemID: itemID, Qty: qty, UOM: uom, BinCode: binCode, LotKey: lotKey, BatchBusinessID: batchID,
-			UnitCost: numField(m, "unit_price"),
+			UnitCost:   numField(m, "unit_price"),
+			Department: c.grnDepartment(ctx, grnID, lineDept),
 		})
 	}
 	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched)
 	if err != nil {
+		// A line that names no department takes its item's and is never
+		// refused for it, and grnDepartment already dropped a GRN
+		// department that cannot be received into, so this is a safety net:
+		// retrying cannot fix it, so it goes to the DLQ for a person.
+		if store.IsUnknownDepartment(err) {
+			return platformevents.Permanent(fmt.Errorf("GRN %s: %w", grnID, err))
+		}
 		return err
 	}
 	if len(unmatched) > 0 {
 		c.reportUnmatched(ctx, grnID, poID, r.ID.String(), unmatched)
 	}
 	return nil
+}
+
+// grnDepartment is the department a GRN line is received into: the one
+// procurement named (an HR code or name), resolved to its code. A department
+// that names no HR department is logged and dropped, so the line takes its
+// item's department rather than the delivery being refused: the goods are in
+// the building either way, and a department transfer can move them.
+func (c *Consumer) grnDepartment(ctx context.Context, grnID, raw string) *string {
+	requested := store.ParseDepartmentParam(raw)
+	if requested == nil {
+		return nil
+	}
+	code, err := c.store.ResolveDepartment(ctx, *requested)
+	if err != nil {
+		log.Printf("WARNING warehouse consumer: GRN %s: %v — receiving into the item's department instead", grnID, err)
+		return nil
+	}
+	return &code
 }
 
 // reportUnmatched makes GRN lines that were not received impossible to miss:
@@ -538,4 +591,14 @@ func uniqueTopics(parts ...string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// firstStrField is the first of keys holding a non-blank string.
+func firstStrField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := strField(m, k); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

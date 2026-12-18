@@ -135,7 +135,7 @@ func (a *API) ListMovements(c *gin.Context) {
 		}
 		itemID = &id
 	}
-	items, err := a.Store.ListMovements(c.Request.Context(), c.Query("movement_type"), itemID, 100)
+	items, err := a.Store.ListMovements(c.Request.Context(), c.Query("movement_type"), itemID, a.departmentQuery(c), 100)
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -257,6 +257,7 @@ func (a *API) ListReservations(c *gin.Context) {
 		c.Query("order_ref"),
 		itemID,
 		c.Query("facility"),
+		a.departmentQuery(c),
 		200,
 	)
 	if err != nil {

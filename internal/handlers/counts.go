@@ -127,6 +127,9 @@ func (a *API) AddCountLine(c *gin.Context) {
 		BinCode   string `json:"bin_code"`
 		LotKey    string `json:"lot_key"`
 		SerialKey string `json:"serial_key"`
+		// Department is whose stock was found (empty = the item's
+		// department, "General" = stock with no department).
+		Department string `json:"department"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -137,7 +140,8 @@ func (a *API) AddCountLine(c *gin.Context) {
 		badRequest(c, "item_id or item_sku is required")
 		return
 	}
-	line, err := a.Store.AddCountLine(c.Request.Context(), taskID, itemID, body.BinCode, body.LotKey, body.SerialKey)
+	line, err := a.Store.AddCountLine(c.Request.Context(), taskID, itemID, body.BinCode, body.LotKey, body.SerialKey,
+		departmentBody(body.Department))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -223,7 +227,7 @@ func (a *API) ApproveCountTask(c *gin.Context) {
 			desk := events.DefaultNotifyRecipient()
 			a.Bus.PublishAlertTo(c.Request.Context(), "", "approvals.warehouse", desk, "approval.decision", map[string]string{
 				"Title": "Stock count approved: " + task.Code,
-				"Body": "Count task " + task.Code + " was approved; its variances have been posted as stock adjustments.",
+				"Body":  "Count task " + task.Code + " was approved; its variances have been posted as stock adjustments.",
 			}, task.ID.String())
 		}
 	}

@@ -117,8 +117,8 @@ func (s *Store) CreateCountTask(ctx context.Context, in CountTaskInput) (models.
 // counter and added with AddCountLine, which is the honest way round.
 func (s *Store) snapshotCountLinesTx(ctx context.Context, tx pgx.Tx, taskID uuid.UUID, scopeType, scopeRef string, dueOnly bool) (int, error) {
 	const insertPrefix = `
-		INSERT INTO wh_count_lines (count_task_id, item_id, bin_id, lot_key, serial_key, system_qty)
-		SELECT $1, sb.item_id, sb.bin_id, sb.lot_key, sb.serial_key, sb.qty
+		INSERT INTO wh_count_lines (count_task_id, item_id, bin_id, lot_key, serial_key, department, system_qty)
+		SELECT $1, sb.item_id, sb.bin_id, sb.lot_key, sb.serial_key, sb.department, sb.qty
 		FROM wh_stock_balances sb
 		JOIN wh_bins b ON b.id = sb.bin_id
 		JOIN wh_zones z ON z.id = b.zone_id
@@ -157,7 +157,7 @@ func (s *Store) snapshotCountLinesTx(ctx context.Context, tx pgx.Tx, taskID uuid
 
 const countLineCols = `l.id, l.count_task_id, l.item_id, l.bin_id, l.lot_key, l.serial_key, l.system_qty,
 	l.counted_qty, l.variance_qty, l.variance_value, l.status, l.note, l.counted_by, l.counted_at,
-	l.adjustment_id, i.sku, i.name, b.code`
+	l.adjustment_id, i.sku, i.name, b.code, l.department`
 
 // GetCountTask returns the task with its lines. System quantities are withheld
 // from a blind task that is still being counted — that is the entire point of a
@@ -190,7 +190,7 @@ func (s *Store) GetCountTask(ctx context.Context, id uuid.UUID) (models.CountTas
 		var systemQty float64
 		if err := rows.Scan(&l.ID, &l.CountTaskID, &l.ItemID, &l.BinID, &l.LotKey, &l.SerialKey, &systemQty,
 			&l.CountedQty, &l.VarianceQty, &l.VarianceValue, &l.Status, &l.Note, &l.CountedBy, &l.CountedAt,
-			&l.AdjustmentID, &l.ItemSKU, &l.ItemName, &l.BinCode); err != nil {
+			&l.AdjustmentID, &l.ItemSKU, &l.ItemName, &l.BinCode, &l.Department); err != nil {
 			return task, err
 		}
 		if !hideSystem {
@@ -287,7 +287,10 @@ func (s *Store) RecordCount(ctx context.Context, taskID, lineID uuid.UUID, count
 // there. Its system quantity is whatever the balance says right now, which for
 // genuinely unknown stock is zero, so the whole counted quantity becomes the
 // variance.
-func (s *Store) AddCountLine(ctx context.Context, taskID, itemID uuid.UUID, binCode, lotKey, serialKey string) (models.CountLine, error) {
+//
+// department names whose stock was found (nil = the item's department; pointer
+// to "" = General); approving the count adjusts that department's balance.
+func (s *Store) AddCountLine(ctx context.Context, taskID, itemID uuid.UUID, binCode, lotKey, serialKey string, department *string) (models.CountLine, error) {
 	var status string
 	if err := s.pool.QueryRow(ctx, `SELECT status FROM wh_count_tasks WHERE id = $1`, taskID).Scan(&status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -303,22 +306,26 @@ func (s *Store) AddCountLine(ctx context.Context, taskID, itemID uuid.UUID, binC
 		return models.CountLine{}, err
 	}
 	lot, serial := normalizeKeys(lotKey, serialKey)
+	dept, err := lineDepartment(ctx, s.pool, itemID, department)
+	if err != nil {
+		return models.CountLine{}, err
+	}
 
 	var systemQty float64
 	err = s.pool.QueryRow(ctx, `
 		SELECT COALESCE(qty, 0) FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		itemID, bin.ID, lot, serial).Scan(&systemQty)
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		itemID, bin.ID, lot, serial, dept).Scan(&systemQty)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return models.CountLine{}, err
 	}
 
 	var id uuid.UUID
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO wh_count_lines (count_task_id, item_id, bin_id, lot_key, serial_key, system_qty)
-		VALUES ($1,$2,$3,$4,$5,$6)
-		ON CONFLICT (count_task_id, item_id, bin_id, lot_key, serial_key) DO UPDATE SET system_qty = wh_count_lines.system_qty
-		RETURNING id`, taskID, itemID, bin.ID, lot, serial, systemQty).Scan(&id)
+		INSERT INTO wh_count_lines (count_task_id, item_id, bin_id, lot_key, serial_key, department, system_qty)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (count_task_id, item_id, bin_id, lot_key, serial_key, department) DO UPDATE SET system_qty = wh_count_lines.system_qty
+		RETURNING id`, taskID, itemID, bin.ID, lot, serial, dept, systemQty).Scan(&id)
 	if err != nil {
 		return models.CountLine{}, err
 	}
@@ -355,7 +362,7 @@ func (s *Store) getCountLine(ctx context.Context, lineID uuid.UUID, hideSystem b
 		WHERE l.id = $1`, lineID,
 	).Scan(&l.ID, &l.CountTaskID, &l.ItemID, &l.BinID, &l.LotKey, &l.SerialKey, &systemQty,
 		&l.CountedQty, &l.VarianceQty, &l.VarianceValue, &l.Status, &l.Note, &l.CountedBy, &l.CountedAt,
-		&l.AdjustmentID, &l.ItemSKU, &l.ItemName, &l.BinCode)
+		&l.AdjustmentID, &l.ItemSKU, &l.ItemName, &l.BinCode, &l.Department)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, ErrNotFound
 	}
@@ -582,7 +589,7 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.item_id, l.bin_id, l.lot_key, l.serial_key, l.counted_qty, l.variance_qty
+		SELECT l.id, l.item_id, l.bin_id, l.lot_key, l.serial_key, l.counted_qty, l.variance_qty, l.department
 		FROM wh_count_lines l
 		WHERE l.count_task_id = $1 AND l.status = 'accepted' AND l.variance_qty <> 0 AND l.counted_qty IS NOT NULL`, taskID)
 	if err != nil {
@@ -593,12 +600,13 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 		lotKey, serialKey     string
 		countedQty            float64
 		varianceQty           float64
+		dept                  string
 	}
 	var toPost []postRow
 	for rows.Next() {
 		var p postRow
 		var counted *float64
-		if err := rows.Scan(&p.lineID, &p.itemID, &p.binID, &p.lotKey, &p.serialKey, &counted, &p.varianceQty); err != nil {
+		if err := rows.Scan(&p.lineID, &p.itemID, &p.binID, &p.lotKey, &p.serialKey, &counted, &p.varianceQty, &p.dept); err != nil {
 			rows.Close()
 			return models.CountTask{}, err
 		}
@@ -613,14 +621,16 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 	reason := "cycle count " + code
 	var totalValue float64
 	for _, p := range toPost {
+		dept := p.dept
 		adj, err := s.applyStockChangeTx(ctx, tx, AdjustmentInput{
-			ItemID:    p.itemID,
-			LotKey:    p.lotKey,
-			SerialKey: p.serialKey,
-			QtyAfter:  p.countedQty,
-			Reason:    &reason,
-			AdjType:   "cycle_count",
-			ActorID:   actorID,
+			ItemID:     p.itemID,
+			LotKey:     p.lotKey,
+			SerialKey:  p.serialKey,
+			Department: &dept,
+			QtyAfter:   p.countedQty,
+			Reason:     &reason,
+			AdjType:    "cycle_count",
+			ActorID:    actorID,
 		}, p.binID)
 		if err != nil {
 			return models.CountTask{}, err

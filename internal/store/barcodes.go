@@ -188,7 +188,7 @@ func (s *Store) hydrateScan(ctx context.Context, res models.ScanResult, entityID
 			return res, err
 		}
 		res.Item = &item
-		balances, err := s.ListItemBalances(ctx, item.ID)
+		balances, err := s.ListItemBalances(ctx, item.ID, nil)
 		if err != nil {
 			return res, err
 		}
@@ -199,7 +199,7 @@ func (s *Store) hydrateScan(ctx context.Context, res models.ScanResult, entityID
 			return res, err
 		}
 		res.Bin = &bin
-		balances, err := s.ListBinStock(ctx, bin.Code)
+		balances, err := s.ListBinStock(ctx, bin.Code, nil)
 		if err != nil {
 			return res, err
 		}

@@ -28,7 +28,7 @@ func TestListStockSummary(t *testing.T) {
 		t.Fatalf("empty item: %v", err)
 	}
 
-	rows, err := s.ListStockSummary(ctx, "")
+	rows, err := s.ListStockSummary(ctx, "", nil)
 	if err != nil {
 		t.Fatalf("summary: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestListStockSummaryByFacility(t *testing.T) {
 
 	f.seed(t, s, ctx, f.bulkBin.Code, 25, 3)
 
-	rows, err := s.ListStockSummary(ctx, other.facility.Code)
+	rows, err := s.ListStockSummary(ctx, other.facility.Code, nil)
 	if err != nil {
 		t.Fatalf("summary: %v", err)
 	}

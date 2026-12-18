@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -28,6 +29,12 @@ func (a *API) CreateTransfer(c *gin.Context) {
 			ToBinCode   string  `json:"to_bin_code"`
 			LotKey      string  `json:"lot_key"`
 			SerialKey   string  `json:"serial_key"`
+			// Department is whose stock moves (empty = the item's department,
+			// "General" = stock with no department); only that department's
+			// stock is taken. ToDepartment, when set, is whose it becomes in
+			// the destination bin; otherwise it keeps its department.
+			Department   string `json:"department"`
+			ToDepartment string `json:"to_department"`
 		} `json:"lines"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil || len(body.Lines) == 0 {
@@ -56,6 +63,7 @@ func (a *API) CreateTransfer(c *gin.Context) {
 		lines = append(lines, store.TransferLineInput{
 			ItemID: itemID, Qty: l.Qty, FromBinCode: fromBin, ToBinCode: toBin,
 			LotKey: l.LotKey, SerialKey: l.SerialKey,
+			Department: departmentBody(l.Department), ToDepartment: departmentBody(l.ToDepartment),
 		})
 	}
 	var createdBy *uuid.UUID
@@ -72,10 +80,11 @@ func (a *API) CreateTransfer(c *gin.Context) {
 			CreatedBy:        createdBy,
 		})
 		if err != nil {
-			if err == store.ErrInsufficientStock {
-				return http.StatusUnprocessableEntity, gin.H{"error": "insufficient stock"}
+			if errors.Is(err, store.ErrInsufficientStock) {
+				// The message names the department whose stock ran short.
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, tr
 	})
@@ -91,17 +100,21 @@ func (a *API) CreateCycleCount(c *gin.Context) {
 
 func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 	var body struct {
-		ItemID   string `json:"item_id"`
-		ItemSKU  string `json:"item_sku"`
-		BinCode  string `json:"bin_code"`
+		ItemID  string `json:"item_id"`
+		ItemSKU string `json:"item_sku"`
+		BinCode string `json:"bin_code"`
 		// FacilityCode stands in for BinCode when the caller knows the site but
 		// not the bin — see resolveBinCode.
-		FacilityCode string   `json:"facility_code"`
-		LotKey       string   `json:"lot_key"`
-		SerialKey    string   `json:"serial_key"`
-		QtyAfter     *float64 `json:"qty_after"`
-		QtyDelta     *float64 `json:"qty_delta"`
-		Reason       string   `json:"reason"`
+		FacilityCode string `json:"facility_code"`
+		LotKey       string `json:"lot_key"`
+		SerialKey    string `json:"serial_key"`
+		// Department is whose stock is adjusted (empty = the item's
+		// department, "General" = stock with no department). qty_after and
+		// qty_delta are that department's quantity only.
+		Department string   `json:"department"`
+		QtyAfter   *float64 `json:"qty_after"`
+		QtyDelta   *float64 `json:"qty_delta"`
+		Reason     string   `json:"reason"`
 		// Write-off provenance (migration 034). A free-text reason moves the
 		// stock; these are what make the movement reviewable afterwards — what
 		// kind of loss it was, who wears it, and what it was worth.
@@ -160,7 +173,8 @@ func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 	}
 	in := store.AdjustmentInput{
 		ItemID: itemID, BinCode: binCode, LotKey: body.LotKey, SerialKey: body.SerialKey,
-		QtyDelta: body.QtyDelta, Reason: strPtr(body.Reason), ActorID: actorID,
+		Department: departmentBody(body.Department),
+		QtyDelta:   body.QtyDelta, Reason: strPtr(body.Reason), ActorID: actorID,
 		ReasonCode:       body.ReasonCode,
 		ExpenseAccount:   strings.TrimSpace(body.ExpenseAccount),
 		EvidenceNotes:    strings.TrimSpace(body.EvidenceNotes),
@@ -180,7 +194,7 @@ func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 			adj, err = a.Store.CreateAdjustment(c.Request.Context(), in)
 		}
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, adj
 	})

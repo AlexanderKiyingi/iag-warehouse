@@ -46,6 +46,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if deps.StrictRBAC {
 		v1.Use(appmw.StrictRBAC())
 	}
+	// Every department code in a response gets its HR name beside it.
+	v1.Use(api.departmentNames())
 	{
 		v1.GET("/platform/status", appmw.RequireStaff(), api.PlatformStatus)
 		v1.GET("/bootstrap", appmw.RequirePermission("warehouse.view_overview"), api.Bootstrap)
@@ -73,6 +75,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/items", appmw.RequirePermission("warehouse.add_item"), api.CreateItem)
 		v1.GET("/items/:id", appmw.RequireServiceOrPermission("warehouse.view_item"), api.GetItem)
 		v1.PATCH("/items/:id", appmw.RequirePermission("warehouse.change_item"), api.PatchItem)
+		// The local copy of HR's departments (migration 044), for pickers:
+		// send a department's code (or exact name) wherever one is asked for.
+		v1.GET("/departments", appmw.RequireServiceOrPermission("warehouse.view_item"), api.ListDepartments)
 		v1.GET("/stock-categories", appmw.RequirePermission("warehouse.view_item"), api.ListStockCategories)
 		v1.POST("/stock-categories", appmw.RequirePermission("warehouse.change_item"), api.CreateStockCategory)
 		v1.PATCH("/stock-categories/:code", appmw.RequirePermission("warehouse.change_item"), api.PatchStockCategory)
@@ -106,6 +111,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/transfers", appmw.RequirePermission("warehouse.view_transfer"), api.ListTransfers)
 		v1.GET("/transfers/:id", appmw.RequirePermission("warehouse.view_transfer"), api.GetTransfer)
 		v1.POST("/transfers", appmw.RequirePermission("warehouse.add_transfer"), api.CreateTransfer)
+		// Stock handed from one department to another in the same bin
+		// (migration 043). A transfer, so the transfer permissions.
+		v1.GET("/department-transfers", appmw.RequirePermission("warehouse.view_transfer"), api.ListDepartmentTransfers)
+		v1.POST("/department-transfers", appmw.RequirePermission("warehouse.add_transfer"), api.CreateDepartmentTransfer)
 		v1.GET("/adjustments", appmw.RequirePermission("warehouse.view_stock"), api.ListAdjustments)
 		v1.POST("/adjustments", appmw.RequirePermission("warehouse.adjust_stock"), api.CreateAdjustment)
 		v1.GET("/cycle-counts", appmw.RequirePermission("warehouse.view_stock"), api.ListCycleCounts)
@@ -268,6 +277,17 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			// Whether the valuation half of "quantity and value move together"
 			// is actually on, and what it has missed if it is not.
 			admin.GET("/valuation-health", api.ValuationHealth)
+			// Move department values written before HR codes (043's text
+			// backfill, or anything written before the switch) onto HR
+			// codes; POST takes manual mappings and dry_run. GET is the dry run. Applying rewrites whose
+			// stock a balance is, and can merge balances, which is a stock
+			// adjustment in all but name, so it also needs adjust_stock.
+			admin.GET("/departments/remap", api.PlanDepartmentRemap)
+			admin.POST("/departments/remap", appmw.RequirePermission("warehouse.adjust_stock"), api.ApplyDepartmentRemap)
+			// The switch to HR codes: on after a finished remap (the remap
+			// turns it on itself), off to go back to values as stored.
+			admin.GET("/departments/enforce", api.GetDepartmentMode)
+			admin.POST("/departments/enforce", appmw.RequirePermission("warehouse.adjust_stock"), api.SetDepartmentMode)
 		}
 	}
 

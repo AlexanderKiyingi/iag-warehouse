@@ -106,6 +106,10 @@ func (a *API) CreateReplenTask(c *gin.Context) {
 		Qty         float64 `json:"qty"`
 		UOM         string  `json:"uom"`
 		Notes       string  `json:"notes"`
+		// Department is whose stock the task moves (empty = the item's
+		// department, "General" = stock with no department); it keeps that
+		// department in the destination bin.
+		Department string `json:"department"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -141,6 +145,8 @@ func (a *API) CreateReplenTask(c *gin.Context) {
 		Qty:       conv.BaseQty,
 		Trigger:   "manual",
 		Notes:     strPtr(body.Notes),
+
+		Department: departmentBody(body.Department),
 	}
 	if uid, okUID := middleware.UserID(c); okUID {
 		in.CreatedBy = &uid

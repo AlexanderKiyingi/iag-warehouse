@@ -124,11 +124,14 @@ type ReplenLevel struct {
 // ReplenTask is one move-this-stock-there instruction. Open tasks hold a
 // reservation against their source bin.
 type ReplenTask struct {
-	ID          uuid.UUID  `json:"id"`
-	ItemID      uuid.UUID  `json:"item_id"`
-	FromBinID   uuid.UUID  `json:"from_bin_id"`
-	ToBinID     uuid.UUID  `json:"to_bin_id"`
-	LotKey      string     `json:"lot_key"`
+	ID        uuid.UUID `json:"id"`
+	ItemID    uuid.UUID `json:"item_id"`
+	FromBinID uuid.UUID `json:"from_bin_id"`
+	ToBinID   uuid.UUID `json:"to_bin_id"`
+	LotKey    string    `json:"lot_key"`
+	// Department is whose stock the task moves; it stays that department's
+	// in the destination bin.
+	Department  string     `json:"department"`
 	Qty         float64    `json:"qty"`
 	MovedQty    float64    `json:"moved_qty"`
 	Status      string     `json:"status"`
@@ -176,12 +179,15 @@ type CountTask struct {
 // CountLine is one (item, bin, lot, serial) position within a count task.
 // SystemQty is withheld from the response while a blind count is being counted.
 type CountLine struct {
-	ID            uuid.UUID  `json:"id"`
-	CountTaskID   uuid.UUID  `json:"count_task_id"`
-	ItemID        uuid.UUID  `json:"item_id"`
-	BinID         uuid.UUID  `json:"bin_id"`
-	LotKey        string     `json:"lot_key"`
-	SerialKey     string     `json:"serial_key"`
+	ID          uuid.UUID `json:"id"`
+	CountTaskID uuid.UUID `json:"count_task_id"`
+	ItemID      uuid.UUID `json:"item_id"`
+	BinID       uuid.UUID `json:"bin_id"`
+	LotKey      string    `json:"lot_key"`
+	SerialKey   string    `json:"serial_key"`
+	// Department is whose stock the line counts; approving the count adjusts
+	// that department's balance only.
+	Department    string     `json:"department"`
 	SystemQty     *float64   `json:"system_qty,omitempty"`
 	CountedQty    *float64   `json:"counted_qty,omitempty"`
 	VarianceQty   float64    `json:"variance_qty"`
@@ -235,8 +241,10 @@ type HUContent struct {
 	ItemID    uuid.UUID `json:"item_id"`
 	LotKey    string    `json:"lot_key"`
 	SerialKey string    `json:"serial_key"`
-	Qty       float64   `json:"qty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Department is whose stock is on the plate.
+	Department string    `json:"department"`
+	Qty        float64   `json:"qty"`
+	UpdatedAt  time.Time `json:"updated_at"`
 	// Display joins.
 	ItemSKU  string `json:"item_sku,omitempty"`
 	ItemName string `json:"item_name,omitempty"`

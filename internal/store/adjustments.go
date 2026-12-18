@@ -17,7 +17,11 @@ type AdjustmentInput struct {
 	BinCode   string
 	LotKey    string
 	SerialKey string
-	QtyAfter  float64
+	// Department is whose stock is adjusted (nil = the item's department;
+	// pointer to "" = General). Only that department's balance changes, and
+	// QtyAfter/QtyDelta are about that department's quantity alone.
+	Department *string
+	QtyAfter   float64
 	// QtyDelta, when set, wins over QtyAfter: the closing quantity is computed
 	// as (current + delta) inside the same transaction that reads current.
 	//
@@ -166,12 +170,16 @@ func adjustmentEventAttrs(in AdjustmentInput, unitCost, value *float64) map[stri
 
 func (s *Store) applyStockChangeTx(ctx context.Context, tx pgx.Tx, in AdjustmentInput, binID uuid.UUID) (models.Adjustment, error) {
 	lotKey, serialKey := normalizeKeys(in.LotKey, in.SerialKey)
+	dept, err := lineDepartment(ctx, tx, in.ItemID, in.Department)
+	if err != nil {
+		return models.Adjustment{}, err
+	}
 
 	var qtyBefore float64
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT COALESCE(qty, 0) FROM wh_stock_balances
-		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4`,
-		in.ItemID, binID, lotKey, serialKey).Scan(&qtyBefore)
+		WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4 AND department = $5`,
+		in.ItemID, binID, lotKey, serialKey, dept).Scan(&qtyBefore)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return models.Adjustment{}, err
 	}
@@ -182,7 +190,7 @@ func (s *Store) applyStockChangeTx(ctx context.Context, tx pgx.Tx, in Adjustment
 
 	delta := qtyAfter - qtyBefore
 	if delta != 0 {
-		if err := s.adjustBalanceTx(ctx, tx, balanceKey{in.ItemID, binID, lotKey, serialKey}, delta, models.StatusAvailable); err != nil {
+		if err := s.adjustBalanceTx(ctx, tx, balanceKey{in.ItemID, binID, lotKey, serialKey, dept}, delta, models.StatusAvailable); err != nil {
 			return models.Adjustment{}, err
 		}
 	}
@@ -192,15 +200,15 @@ func (s *Store) applyStockChangeTx(ctx context.Context, tx pgx.Tx, in Adjustment
 	var adj models.Adjustment
 	err = tx.QueryRow(ctx, `
 		INSERT INTO wh_adjustments (adj_type, item_id, bin_id, lot_key, serial_key, qty_before, qty_after, reason, actor_id,
-			reason_code, expense_account, unit_cost, value, evidence_notes, attachments)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10,''), NULLIF($11,''), $12, $13, NULLIF($14,''), $15::jsonb)
+			reason_code, expense_account, unit_cost, value, evidence_notes, attachments, department)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10,''), NULLIF($11,''), $12, $13, NULLIF($14,''), $15::jsonb, $16)
 		RETURNING id, adj_type, item_id, bin_id, lot_key, serial_key, qty_before, qty_after, reason, actor_id, created_at,
-			reason_code, expense_account, unit_cost, value, evidence_notes, attachments`,
+			reason_code, expense_account, unit_cost, value, evidence_notes, attachments, department`,
 		in.AdjType, in.ItemID, binID, lotKey, serialKey, qtyBefore, qtyAfter, in.Reason, in.ActorID,
 		in.ReasonCode, in.ExpenseAccount, declaredUnitCost, declaredValue, in.EvidenceNotes,
-		nullableJSON(in.Attachments),
+		nullableJSON(in.Attachments), dept,
 	).Scan(&adj.ID, &adj.AdjType, &adj.ItemID, &adj.BinID, &adj.LotKey, &adj.SerialKey, &adj.QtyBefore, &adj.QtyAfter, &adj.Reason, &adj.ActorID, &adj.CreatedAt,
-		&adj.ReasonCode, &adj.ExpenseAccount, &adj.UnitCost, &adj.Value, &adj.EvidenceNotes, &adj.Attachments)
+		&adj.ReasonCode, &adj.ExpenseAccount, &adj.UnitCost, &adj.Value, &adj.EvidenceNotes, &adj.Attachments, &adj.Department)
 	if err != nil {
 		return adj, err
 	}
@@ -218,6 +226,7 @@ func (s *Store) applyStockChangeTx(ctx context.Context, tx pgx.Tx, in Adjustment
 		RefType:      refType,
 		RefID:        &adj.ID,
 		ActorID:      in.ActorID,
+		Department:   dept,
 	})
 	if err != nil {
 		return adj, err
@@ -254,7 +263,7 @@ func (s *Store) ListAdjustments(ctx context.Context, adjType string, limit int) 
 	query := `
 		SELECT a.id, a.adj_type, a.item_id, a.bin_id, a.lot_key, a.serial_key, a.qty_before, a.qty_after,
 			a.reason, a.actor_id, a.created_at, i.sku, i.name, b.code,
-			a.reason_code, a.expense_account, a.unit_cost, a.value, a.evidence_notes, a.attachments
+			a.reason_code, a.expense_account, a.unit_cost, a.value, a.evidence_notes, a.attachments, a.department
 		FROM wh_adjustments a
 		JOIN wh_items i ON i.id = a.item_id
 		JOIN wh_bins b ON b.id = a.bin_id`
@@ -276,7 +285,7 @@ func (s *Store) ListAdjustments(ctx context.Context, adjType string, limit int) 
 		var a models.Adjustment
 		if err := rows.Scan(&a.ID, &a.AdjType, &a.ItemID, &a.BinID, &a.LotKey, &a.SerialKey,
 			&a.QtyBefore, &a.QtyAfter, &a.Reason, &a.ActorID, &a.CreatedAt, &a.ItemSKU, &a.ItemName, &a.BinCode,
-			&a.ReasonCode, &a.ExpenseAccount, &a.UnitCost, &a.Value, &a.EvidenceNotes, &a.Attachments); err != nil {
+			&a.ReasonCode, &a.ExpenseAccount, &a.UnitCost, &a.Value, &a.EvidenceNotes, &a.Attachments, &a.Department); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

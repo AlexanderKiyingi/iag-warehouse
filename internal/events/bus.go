@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/segmentio/kafka-go"
 
+	"iag-warehouse/backend/internal/deptnames"
 	"iag-warehouse/backend/internal/outbox"
 )
 
@@ -39,6 +40,10 @@ const (
 	TypeSlipIssued    = "warehouse.slip.issued"
 	TypeSlipReleased  = "warehouse.slip.released"
 	TypeSlipReturned  = "warehouse.slip.returned"
+
+	// TypeDepartmentTransferred: stock moved from one department to another
+	// in place (migration 043).
+	TypeDepartmentTransferred = "warehouse.department_transfer.completed"
 )
 
 type PlatformEvent struct {
@@ -56,6 +61,23 @@ type Bus struct {
 	writer  *kafka.Writer
 	enabled bool
 	outbox  *outbox.Store
+	// deptNames labels department codes on outgoing events (migration 044):
+	// every department / to_department / from_department in an event's data
+	// gains a *_name beside it. Nil leaves events as built.
+	deptNames func(ctx context.Context) deptnames.Namer
+}
+
+// SetDepartmentNames sets how department codes on events are named.
+func (b *Bus) SetDepartmentNames(names func(ctx context.Context) deptnames.Namer) {
+	if b != nil {
+		b.deptNames = names
+	}
+}
+
+func (b *Bus) nameDepartments(ctx context.Context, data map[string]any) {
+	if b.deptNames != nil && data != nil {
+		deptnames.Annotate(data, b.deptNames(ctx))
+	}
 }
 
 type Config struct {
@@ -98,6 +120,7 @@ func (b *Bus) Publish(ctx context.Context, eventType string, data map[string]any
 	if b == nil || !b.enabled {
 		return
 	}
+	b.nameDepartments(ctx, data)
 	evt := PlatformEvent{
 		ID:          uuid.NewString(),
 		Type:        eventType,
@@ -121,6 +144,7 @@ func (b *Bus) PublishTx(ctx context.Context, tx pgx.Tx, eventType string, data m
 	if b == nil || !b.enabled {
 		return nil
 	}
+	b.nameDepartments(ctx, data)
 	evt := PlatformEvent{
 		ID:          uuid.NewString(),
 		Type:        eventType,

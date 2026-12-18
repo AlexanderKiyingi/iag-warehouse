@@ -20,6 +20,11 @@ type IssueLineInput struct {
 	BinCode   string
 	LotKey    string
 	SerialKey string
+	// Department is whose stock the line draws (pointer to "" = General; nil
+	// = the issue's department when it names a stock pool, else the item's
+	// department — see headerDepartment). Posting draws that department's
+	// stock first, then General, never another department's.
+	Department *string
 }
 
 type CreateIssueInput struct {
@@ -85,6 +90,13 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		return issue, err
 	}
 
+	// A line that names no department draws from the issue's department when
+	// that names a stock pool, else from its item's (headerDepartment).
+	defaultDept, err := headerDepartment(ctx, tx, in.Department)
+	if err != nil {
+		return issue, err
+	}
+
 	for _, line := range in.Lines {
 		// Interpret the line's unit before anything else looks at the quantity:
 		// bin selection has to search for the base-unit amount, not for "3" when
@@ -98,9 +110,18 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		// issuing parts on a maintenance WO) leave bin_code empty; resolve a
 		// concrete available bin here so delegation works without leaking
 		// warehouse layout into the calling service.
+		requested := line.Department
+		if requested == nil {
+			requested = defaultDept
+		}
+		dept, err := lineDepartment(ctx, tx, line.ItemID, requested)
+		if err != nil {
+			return issue, err
+		}
+
 		binCode := line.BinCode
 		if binCode == "" {
-			resolved, rerr := s.pickAvailableBinCode(ctx, line.ItemID, conv.BaseQty, line.LotKey, line.SerialKey)
+			resolved, rerr := s.pickAvailableBinCode(ctx, line.ItemID, conv.BaseQty, line.LotKey, line.SerialKey, dept)
 			if rerr != nil {
 				return issue, fmt.Errorf("auto-select bin for item %s: %w", line.ItemID, rerr)
 			}
@@ -114,13 +135,13 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		var il models.IssueLine
 		err = tx.QueryRow(ctx, `
 			INSERT INTO wh_issue_lines (issue_id, item_id, qty, uom, bin_id, lot_key, serial_key,
-				entered_qty, entered_uom, uom_factor)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING id, issue_id, item_id, qty, uom, bin_id, lot_key, serial_key, entered_qty, entered_uom, uom_factor`,
+				entered_qty, entered_uom, uom_factor, department)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			RETURNING id, issue_id, item_id, qty, uom, bin_id, lot_key, serial_key, entered_qty, entered_uom, uom_factor, department`,
 			issue.ID, line.ItemID, conv.BaseQty, conv.BaseUOM, bin.ID, lotKey, serialKey,
-			conv.EnteredQty, conv.EnteredUOM, conv.Factor,
+			conv.EnteredQty, conv.EnteredUOM, conv.Factor, dept,
 		).Scan(&il.ID, &il.IssueID, &il.ItemID, &il.Qty, &il.UOM, &il.BinID, &il.LotKey, &il.SerialKey,
-			&il.EnteredQty, &il.EnteredUOM, &il.UOMFactor)
+			&il.EnteredQty, &il.EnteredUOM, &il.UOMFactor, &il.Department)
 		if err != nil {
 			return issue, err
 		}
@@ -176,7 +197,7 @@ func (s *Store) GetIssue(ctx context.Context, id uuid.UUID) (models.Issue, error
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT il.id, il.issue_id, il.item_id, il.qty, il.uom, il.bin_id, il.lot_key, il.serial_key,
-			il.entered_qty, il.entered_uom, il.uom_factor, b.code
+			il.entered_qty, il.entered_uom, il.uom_factor, b.code, il.department
 		FROM wh_issue_lines il JOIN wh_bins b ON b.id = il.bin_id WHERE il.issue_id = $1`, id)
 	if err != nil {
 		return iss, err
@@ -186,7 +207,7 @@ func (s *Store) GetIssue(ctx context.Context, id uuid.UUID) (models.Issue, error
 		var line models.IssueLine
 		if err := rows.Scan(&line.ID, &line.IssueID, &line.ItemID, &line.Qty, &line.UOM, &line.BinID,
 			&line.LotKey, &line.SerialKey, &line.EnteredQty, &line.EnteredUOM, &line.UOMFactor,
-			&line.BinCode); err != nil {
+			&line.BinCode, &line.Department); err != nil {
 			return iss, err
 		}
 		iss.Lines = append(iss.Lines, line)
@@ -229,7 +250,7 @@ func (s *Store) PostIssue(ctx context.Context, issueID uuid.UUID, actorID *uuid.
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT il.item_id, il.qty, il.bin_id, il.lot_key, il.serial_key, i.sku
+		SELECT il.item_id, il.qty, il.bin_id, il.lot_key, il.serial_key, i.sku, il.department
 		FROM wh_issue_lines il JOIN wh_items i ON i.id = il.item_id WHERE il.issue_id = $1`, issueID)
 	if err != nil {
 		return models.Issue{}, err
@@ -241,11 +262,12 @@ func (s *Store) PostIssue(ctx context.Context, issueID uuid.UUID, actorID *uuid.
 		lotKey    string
 		serialKey string
 		sku       string
+		dept      string
 	}
 	var lines []lineRow
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.serialKey, &l.sku); err != nil {
+		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.serialKey, &l.sku, &l.dept); err != nil {
 			rows.Close()
 			return models.Issue{}, err
 		}
@@ -257,35 +279,51 @@ func (s *Store) PostIssue(ctx context.Context, issueID uuid.UUID, actorID *uuid.
 	var eventLines []map[string]any
 	for _, l := range lines {
 		lotKey, serialKey := normalizeKeys(l.lotKey, l.serialKey)
-		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, serialKey}, l.qty); err != nil {
-			return models.Issue{}, err
-		}
-		movID, err := s.insertMovementTx(ctx, tx, movementInput{
-			MovementType: models.MovementIssue,
-			ItemID:       &l.itemID,
-			FromBinID:    &l.binID,
-			Qty:          l.qty,
-			LotKey:       lotKey,
-			SerialKey:    serialKey,
-			RefType:      refType,
-			RefID:        &issueID,
-			ActorID:      actorID,
-		})
+		// The line's department first, then General. Each department actually
+		// drawn gets its own movement, so the ledger says exactly whose stock
+		// left; the cost is the item's average either way.
+		draws, err := s.drawDepartmentStockTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, serialKey, l.dept}, l.qty)
 		if err != nil {
 			return models.Issue{}, err
 		}
-		cost, err := s.outboundCostTx(ctx, tx, l.itemID, l.qty, issueID.String())
-		if err != nil {
-			return models.Issue{}, err
+		var fromGeneral float64
+		for _, d := range draws {
+			if d.Department != l.dept {
+				fromGeneral += d.Qty
+			}
+			movID, err := s.insertMovementTx(ctx, tx, movementInput{
+				MovementType: models.MovementIssue,
+				ItemID:       &l.itemID,
+				FromBinID:    &l.binID,
+				Qty:          d.Qty,
+				LotKey:       lotKey,
+				SerialKey:    serialKey,
+				RefType:      refType,
+				RefID:        &issueID,
+				ActorID:      actorID,
+				Department:   d.Department,
+			})
+			if err != nil {
+				return models.Issue{}, err
+			}
+			cost, err := s.outboundCostTx(ctx, tx, l.itemID, d.Qty, issueID.String())
+			if err != nil {
+				return models.Issue{}, err
+			}
+			if err := s.emitInventoryMovementWithAttrs(ctx, tx, movID, models.MovementIssue, l.itemID, l.sku, &l.binID, nil, d.Qty, lotKey, serialKey, nil, cost, "", issueAttrs); err != nil {
+				return models.Issue{}, err
+			}
 		}
-		if err := s.emitInventoryMovementWithAttrs(ctx, tx, movID, models.MovementIssue, l.itemID, l.sku, &l.binID, nil, l.qty, lotKey, serialKey, nil, cost, "", issueAttrs); err != nil {
-			return models.Issue{}, err
+		eventLine := map[string]any{
+			"item_id":    l.itemID.String(),
+			"sku":        l.sku,
+			"qty":        l.qty,
+			"department": l.dept,
 		}
-		eventLines = append(eventLines, map[string]any{
-			"item_id": l.itemID.String(),
-			"sku":     l.sku,
-			"qty":     l.qty,
-		})
+		if fromGeneral > 0 {
+			eventLine["general_qty"] = fromGeneral
+		}
+		eventLines = append(eventLines, eventLine)
 	}
 
 	_, err = tx.Exec(ctx, `UPDATE wh_issues SET status = 'posted', posted_at = NOW(), updated_at = NOW() WHERE id = $1`, issueID)

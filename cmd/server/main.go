@@ -18,6 +18,7 @@ import (
 	"iag-warehouse/backend/internal/db"
 	"iag-warehouse/backend/internal/events"
 	"iag-warehouse/backend/internal/handlers"
+	"iag-warehouse/backend/internal/hrdept"
 	"iag-warehouse/backend/internal/lowstock"
 	"iag-warehouse/backend/internal/middleware"
 	"iag-warehouse/backend/internal/migrate"
@@ -83,6 +84,11 @@ func main() {
 		return lowstock.Scan(c, st, bus, outboxStore)
 	})
 
+	// HR's departments: pulled at boot and every HR_DEPARTMENT_SYNC_EVERY,
+	// on top of the erp.department.* events the consumer applies.
+	go hrdept.Run(ctx, hrdept.NewClient(cfg.UpstreamERP, cfg.AuthTokenURL, cfg.ServiceClientID, cfg.ServiceClientSecret),
+		st, cfg.HRDepartmentSyncEvery)
+
 	var verifier *authclient.Verifier
 	if cfg.AuthMode == "jwt" {
 		verifier = authclient.NewVerifier(authclient.Options{
@@ -119,6 +125,7 @@ func main() {
 			QualityTopic:          cfg.KafkaQualityTopic,
 			OperationsTopic:       cfg.KafkaOperationsTopic,
 			SupplyChainTopic:      cfg.KafkaSupplyChainTopic,
+			HRTopic:               cfg.KafkaHRTopic,
 			DLQTopic:              cfg.KafkaDLQTopic,
 			AutoMESProductionPost: cfg.AutoMESProductionPost,
 			Alerts:                bus,

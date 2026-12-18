@@ -18,6 +18,9 @@ type PickLineInput struct {
 	Qty     float64
 	BinCode string
 	LotKey  string
+	// Department is whose stock the line picks (nil = the item's department;
+	// pointer to "" = General). Its own stock is reserved first, then General.
+	Department *string
 }
 
 type CreatePickListInput struct {
@@ -45,28 +48,47 @@ func (s *Store) CreatePickList(ctx context.Context, in CreatePickListInput) (mod
 		return pl, err
 	}
 
-	for _, line := range in.Lines {
+	for i, line := range in.Lines {
+		// request_line is the line's place in the request (1-based): a line
+		// that needs both its department's stock and General comes back as
+		// two pick lines, and this is how the caller matches them up.
+		requestLine := i + 1
 		bin, _, err := s.GetBinByCode(ctx, line.BinCode)
 		if err != nil {
 			return pl, err
 		}
 		lotKey, _ := normalizeKeys(line.LotKey, "")
-		// Reserve the stock now so it can't be issued or picked twice while this
-		// list is open. Fails the whole pick if free stock can't cover the line.
-		if err := s.reserveBalanceTx(ctx, tx, balanceKey{line.ItemID, bin.ID, lotKey, ""}, line.Qty); err != nil {
-			return pl, err
-		}
-		var pline models.PickLine
-		err = tx.QueryRow(ctx, `
-			INSERT INTO wh_pick_lines (pick_list_id, item_id, qty, bin_id, lot_key)
-			VALUES ($1, $2, $3, $4, $5)
-			RETURNING id, pick_list_id, item_id, qty, bin_id, lot_key, picked_qty`,
-			pl.ID, line.ItemID, line.Qty, bin.ID, lotKey,
-		).Scan(&pline.ID, &pline.PickListID, &pline.ItemID, &pline.Qty, &pline.BinID, &pline.LotKey, &pline.PickedQty)
+		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
 		if err != nil {
 			return pl, err
 		}
-		pl.Lines = append(pl.Lines, pline)
+		// Reserve the stock now so it can't be issued or picked twice while this
+		// list is open. Fails the whole pick if free stock can't cover the line.
+		// The line's department goes first, then General; a line that needs
+		// both becomes one pick line per department, so confirming or
+		// cancelling each one touches exactly the stock it reserved.
+		key := balanceKey{line.ItemID, bin.ID, lotKey, "", dept}
+		draws, err := s.planPoolsTx(ctx, tx, key, line.Qty, true)
+		if err != nil {
+			return pl, err
+		}
+		for _, d := range draws {
+			key.Department = d.Department
+			if err := s.reserveBalanceTx(ctx, tx, key, d.Qty); err != nil {
+				return pl, err
+			}
+			var pline models.PickLine
+			err = tx.QueryRow(ctx, `
+				INSERT INTO wh_pick_lines (pick_list_id, item_id, qty, bin_id, lot_key, department, request_line)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				RETURNING id, pick_list_id, item_id, qty, bin_id, lot_key, department, picked_qty, request_line`,
+				pl.ID, line.ItemID, d.Qty, bin.ID, lotKey, d.Department, requestLine,
+			).Scan(&pline.ID, &pline.PickListID, &pline.ItemID, &pline.Qty, &pline.BinID, &pline.LotKey, &pline.Department, &pline.PickedQty, &pline.RequestLine)
+			if err != nil {
+				return pl, err
+			}
+			pl.Lines = append(pl.Lines, pline)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -96,7 +118,7 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT pl.item_id, pl.qty, pl.bin_id, pl.lot_key, i.sku, pl.picked_set, pl.picked_qty
+		SELECT pl.item_id, pl.qty, pl.bin_id, pl.lot_key, i.sku, pl.picked_set, pl.picked_qty, pl.department
 		FROM wh_pick_lines pl JOIN wh_items i ON i.id = pl.item_id
 		WHERE pl.pick_list_id = $1`, pickListID)
 	if err != nil {
@@ -108,12 +130,13 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 		lotKey, sku   string
 		pickedSet     bool
 		pickedQty     float64
+		dept          string
 	}
 	var lines []lineRow
 	var eventLines []map[string]any
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.sku, &l.pickedSet, &l.pickedQty); err != nil {
+		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.sku, &l.pickedSet, &l.pickedQty, &l.dept); err != nil {
 			rows.Close()
 			return models.PickList{}, err
 		}
@@ -135,7 +158,7 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 		if picked > 0 {
 			// Consume the reservation made at pick creation: removes on-hand and
 			// releases the held quantity in one step.
-			if err := s.consumeReservedTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, ""}, picked); err != nil {
+			if err := s.consumeReservedTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, "", l.dept}, picked); err != nil {
 				return models.PickList{}, err
 			}
 			movID, err := s.insertMovementTx(ctx, tx, movementInput{
@@ -147,6 +170,7 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 				RefType:      refTypePick,
 				RefID:        &pickListID,
 				ActorID:      actorID,
+				Department:   l.dept,
 			})
 			if err != nil {
 				return models.PickList{}, err
@@ -161,7 +185,7 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 		// A reservation left behind on a closed list is stock that silently stops
 		// existing for everyone else.
 		if short := l.qty - picked; short > 0 {
-			if err := s.releaseReservationTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, ""}, short); err != nil {
+			if err := s.releaseReservationTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, "", l.dept}, short); err != nil {
 				return models.PickList{}, err
 			}
 		}
@@ -172,6 +196,7 @@ func (s *Store) ConfirmPickList(ctx context.Context, pickListID uuid.UUID, actor
 			"ordered_qty": l.qty,
 			"short_qty":   l.qty - picked,
 			"lot_key":     lotKey,
+			"department":  l.dept,
 		})
 	}
 
@@ -227,7 +252,7 @@ func (s *Store) CancelPickList(ctx context.Context, pickListID uuid.UUID, actorI
 		return models.PickList{}, ErrConflict
 	}
 
-	rows, err := tx.Query(ctx, `SELECT item_id, qty, bin_id, lot_key FROM wh_pick_lines WHERE pick_list_id = $1`, pickListID)
+	rows, err := tx.Query(ctx, `SELECT item_id, qty, bin_id, lot_key, department FROM wh_pick_lines WHERE pick_list_id = $1`, pickListID)
 	if err != nil {
 		return models.PickList{}, err
 	}
@@ -235,11 +260,12 @@ func (s *Store) CancelPickList(ctx context.Context, pickListID uuid.UUID, actorI
 		itemID, binID uuid.UUID
 		qty           float64
 		lotKey        string
+		dept          string
 	}
 	var lines []lineRow
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey); err != nil {
+		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.dept); err != nil {
 			rows.Close()
 			return models.PickList{}, err
 		}
@@ -252,7 +278,7 @@ func (s *Store) CancelPickList(ctx context.Context, pickListID uuid.UUID, actorI
 
 	for _, l := range lines {
 		lotKey, _ := normalizeKeys(l.lotKey, "")
-		if err := s.releaseReservationTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, ""}, l.qty); err != nil {
+		if err := s.releaseReservationTx(ctx, tx, balanceKey{l.itemID, l.binID, lotKey, "", l.dept}, l.qty); err != nil {
 			return models.PickList{}, err
 		}
 	}
@@ -315,12 +341,12 @@ func (s *Store) getPickList(ctx context.Context, id uuid.UUID) (models.PickList,
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT pl.id, pl.pick_list_id, pl.item_id, pl.qty, pl.bin_id, pl.lot_key, pl.picked_qty,
-			pl.picked_set, pl.picked_by, pl.picked_at, pl.short_reason, i.sku, b.code
+			pl.picked_set, pl.picked_by, pl.picked_at, pl.short_reason, i.sku, b.code, pl.department, pl.request_line
 		FROM wh_pick_lines pl
 		JOIN wh_items i ON i.id = pl.item_id
 		JOIN wh_bins b ON b.id = pl.bin_id
 		WHERE pl.pick_list_id = $1
-		ORDER BY b.code, i.sku`, id)
+		ORDER BY b.code, i.sku, pl.request_line NULLS LAST, pl.department DESC`, id)
 	if err != nil {
 		return pl, err
 	}
@@ -329,7 +355,7 @@ func (s *Store) getPickList(ctx context.Context, id uuid.UUID) (models.PickList,
 		var line models.PickLine
 		if err := rows.Scan(&line.ID, &line.PickListID, &line.ItemID, &line.Qty, &line.BinID, &line.LotKey,
 			&line.PickedQty, &line.PickedSet, &line.PickedBy, &line.PickedAt, &line.ShortReason,
-			&line.ItemSKU, &line.BinCode); err != nil {
+			&line.ItemSKU, &line.BinCode, &line.Department, &line.RequestLine); err != nil {
 			return pl, err
 		}
 		pl.Lines = append(pl.Lines, line)

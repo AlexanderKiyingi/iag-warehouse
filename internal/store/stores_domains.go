@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,13 @@ func (s *Store) ListThresholds(ctx context.Context) ([]models.StockThreshold, er
 }
 
 func (s *Store) CreateThreshold(ctx context.Context, t models.StockThreshold) (models.StockThreshold, error) {
+	// A threshold's department is an HR department code (migration 044):
+	// low stock matches it against balances' codes.
+	dept, err := resolveDepartment(ctx, s.pool, t.Dept)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	t.Dept = dept
 	return scanThreshold(s.pool.QueryRow(ctx, `
 		INSERT INTO wh_stock_thresholds (item, dept, current_qty, min_qty, reorder_qty, alert_method, status)
 		VALUES ($1, $2, $3, $4, $5, COALESCE(NULLIF($6, ''), 'System'), COALESCE(NULLIF($7, ''), 'Active'))
@@ -58,6 +66,23 @@ func (s *Store) CreateThreshold(ctx context.Context, t models.StockThreshold) (m
 }
 
 func (s *Store) UpdateThreshold(ctx context.Context, id uuid.UUID, t models.StockThreshold) (models.StockThreshold, error) {
+	// An empty dept leaves the stored one (partial update); a value is
+	// resolved to its HR code unless it is unchanged.
+	if strings.TrimSpace(t.Dept) != "" {
+		var current string
+		err := s.pool.QueryRow(ctx, `SELECT dept FROM wh_stock_thresholds WHERE id = $1`, id).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return models.StockThreshold{}, ErrNotFound
+		}
+		if err != nil {
+			return models.StockThreshold{}, err
+		}
+		dept, err := resolveChangedDepartment(ctx, s.pool, current, t.Dept)
+		if err != nil {
+			return models.StockThreshold{}, err
+		}
+		t.Dept = dept
+	}
 	out, err := scanThreshold(s.pool.QueryRow(ctx, `
 		UPDATE wh_stock_thresholds SET item=COALESCE(NULLIF($2, ''), item), dept=COALESCE(NULLIF($3, ''), dept),
 			current_qty=$4, min_qty=$5, reorder_qty=$6,

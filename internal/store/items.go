@@ -54,7 +54,12 @@ func (s *Store) CreateItem(ctx context.Context, sku, name, materialClass, tracki
 // caller has already checked the category and filled defaults from it.
 func (s *Store) CreateItemInCategory(ctx context.Context, sku, name, materialClass, trackingMode, uom string, minQty float64, maxQty *float64, department, category string, attrs map[string]any) (models.Item, error) {
 	var item models.Item
-	err := s.pool.QueryRow(ctx, itemWrite(`
+	// The item's department is an HR department code (migration 044).
+	department, err := resolveDepartment(ctx, s.pool, department)
+	if err != nil {
+		return item, err
+	}
+	err = s.pool.QueryRow(ctx, itemWrite(`
 		INSERT INTO wh_items (sku, name, material_class, tracking_mode, uom, min_qty, max_qty, department, category_code, attrs)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10)
 		RETURNING *`),
@@ -141,7 +146,13 @@ func (s *Store) UpdateItem(ctx context.Context, id uuid.UUID, in UpdateItemInput
 		item.MaxQty = in.MaxQty
 	}
 	if in.Department != nil {
-		item.Department = strings.TrimSpace(*in.Department)
+		// An HR department code. Only a changed value is checked, so saving
+		// an item whose department predates the HR copy still works.
+		dept, err := resolveChangedDepartment(ctx, s.pool, item.Department, *in.Department)
+		if err != nil {
+			return item, err
+		}
+		item.Department = dept
 	}
 	if in.Attrs != nil {
 		item.Attrs = in.Attrs
@@ -165,14 +176,19 @@ func (s *Store) UpdateItem(ctx context.Context, id uuid.UUID, in UpdateItemInput
 	return item, err
 }
 
-func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID) ([]models.StockBalance, error) {
+// ListItemBalances is one item's stock, one row per (bin, lot, serial,
+// department). department filters to one department ("" = General); nil
+// returns every department.
+func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID, department *string) ([]models.StockBalance, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT b.id, b.item_id, b.bin_id, b.lot_key, b.serial_key, b.qty, b.reserved, b.status, b.updated_at, i.sku, bn.code
+		SELECT b.id, b.item_id, b.bin_id, b.lot_key, b.serial_key, b.qty, b.reserved, b.status, b.updated_at, i.sku, bn.code,
+		       b.department
 		FROM wh_stock_balances b
 		JOIN wh_items i ON i.id = b.item_id
 		JOIN wh_bins bn ON bn.id = b.bin_id
 		WHERE b.item_id = $1 AND b.qty > 0
-		ORDER BY bn.code`, itemID)
+		  AND ($2::text IS NULL OR b.department = $2)
+		ORDER BY bn.code, b.department`, itemID, department)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +196,8 @@ func (s *Store) ListItemBalances(ctx context.Context, itemID uuid.UUID) ([]model
 	var out []models.StockBalance
 	for rows.Next() {
 		var bal models.StockBalance
-		if err := rows.Scan(&bal.ID, &bal.ItemID, &bal.BinID, &bal.LotKey, &bal.SerialKey, &bal.Qty, &bal.Reserved, &bal.Status, &bal.UpdatedAt, &bal.ItemSKU, &bal.BinCode); err != nil {
+		if err := rows.Scan(&bal.ID, &bal.ItemID, &bal.BinID, &bal.LotKey, &bal.SerialKey, &bal.Qty, &bal.Reserved, &bal.Status, &bal.UpdatedAt, &bal.ItemSKU, &bal.BinCode,
+			&bal.Department); err != nil {
 			return nil, err
 		}
 		bal.Available = bal.Qty - bal.Reserved

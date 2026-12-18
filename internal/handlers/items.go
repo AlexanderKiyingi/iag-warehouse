@@ -105,7 +105,7 @@ func (a *API) CreateItem(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		item, err := a.Store.CreateItemInCategory(c.Request.Context(), body.SKU, body.Name, body.MaterialClass, body.TrackingMode, body.UOM, body.MinQty, body.MaxQty, body.Department, body.Category, body.Attrs)
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, item
 	})
@@ -180,7 +180,7 @@ func (a *API) PatchItem(c *gin.Context) {
 			badRequest(c, "tracking_mode must be one of: "+strings.Join(models.TrackingModes, ", "))
 			return
 		}
-		balances, berr := a.Store.ListItemBalances(c.Request.Context(), id)
+		balances, berr := a.Store.ListItemBalances(c.Request.Context(), id, nil)
 		if berr != nil {
 			storeErr(c, berr)
 			return
@@ -221,9 +221,10 @@ func (a *API) PatchItem(c *gin.Context) {
 // closing-quantity column and a hundred rows, so filling it from that endpoint
 // costs a hundred round trips — which is why, in practice, clients left the
 // column blank and an inventory system displayed no inventory. Optional
-// ?facility_code= narrows to one site.
+// ?facility_code= narrows to one site, ?department= to one department's stock
+// ("General" for stock with no department).
 func (a *API) ItemStockSummary(c *gin.Context) {
-	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"))
+	rows, err := a.Store.ListStockSummary(c.Request.Context(), c.Query("facility_code"), a.departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -255,7 +256,7 @@ func (a *API) ItemBalances(c *gin.Context) {
 		badRequest(c, "invalid item id")
 		return
 	}
-	balances, err := a.Store.ListItemBalances(c.Request.Context(), id)
+	balances, err := a.Store.ListItemBalances(c.Request.Context(), id, a.departmentQuery(c))
 	if err != nil {
 		storeErr(c, err)
 		return
@@ -263,11 +264,23 @@ func (a *API) ItemBalances(c *gin.Context) {
 	ok(c, gin.H{"items": balances})
 }
 
+// LowStock lists (item, department pool) pairs below their minimum.
+// ?department= keeps one pool's rows, matched on stock_department ("General"
+// for the General pool); absent or empty keeps every pool.
 func (a *API) LowStock(c *gin.Context) {
 	items, err := a.Store.ListLowStock(c.Request.Context())
 	if err != nil {
 		storeErr(c, err)
 		return
+	}
+	if dept := a.departmentQuery(c); dept != nil {
+		kept := items[:0]
+		for _, it := range items {
+			if it.StockDepartment == *dept {
+				kept = append(kept, it)
+			}
+		}
+		items = kept
 	}
 	ok(c, gin.H{"items": items})
 }

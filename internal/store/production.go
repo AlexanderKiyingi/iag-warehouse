@@ -16,6 +16,9 @@ type ProductionConsumeLine struct {
 	Qty     float64
 	BinCode string
 	LotKey  string
+	// Department is whose stock is consumed (nil = the item's department;
+	// pointer to "" = General): its own first, then General.
+	Department *string
 }
 
 type ProductionConsumeInput struct {
@@ -50,9 +53,13 @@ func (s *Store) ProductionConsume(ctx context.Context, in ProductionConsumeInput
 	}
 
 	for _, line := range in.Lines {
+		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
+		if err != nil {
+			return nil, err
+		}
 		binCode := strings.TrimSpace(line.BinCode)
 		if binCode == "" {
-			picked, err := s.pickAvailableBinCode(ctx, line.ItemID, line.Qty, line.LotKey, "")
+			picked, err := s.pickAvailableBinCode(ctx, line.ItemID, line.Qty, line.LotKey, "", dept)
 			if err != nil {
 				return nil, err
 			}
@@ -63,42 +70,47 @@ func (s *Store) ProductionConsume(ctx context.Context, in ProductionConsumeInput
 			return nil, err
 		}
 		lotKey, serialKey := normalizeKeys(line.LotKey, "")
-		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{line.ItemID, bin.ID, lotKey, serialKey}, line.Qty); err != nil {
+		draws, err := s.drawDepartmentStockTx(ctx, tx, balanceKey{line.ItemID, bin.ID, lotKey, serialKey, dept}, line.Qty)
+		if err != nil {
 			return nil, err
 		}
 		sku, _ := s.getItemSKU(ctx, tx, line.ItemID)
-		movID, err := s.insertMovementTx(ctx, tx, movementInput{
-			MovementType:    models.MovementProductionConsume,
-			ItemID:          &line.ItemID,
-			FromBinID:       &bin.ID,
-			Qty:             line.Qty,
-			LotKey:          lotKey,
-			SerialKey:       serialKey,
-			RefType:         refType,
-			BatchBusinessID: batchID,
-			ActorID:         in.ActorID,
-		})
-		if err != nil {
-			return nil, err
-		}
-		// Material leaves stock at average cost, exactly as an issue does; it
-		// parks in WIP rather than going to COGS, because it is still an asset
-		// — just one being worked on.
-		cost, err := s.outboundCostTx(ctx, tx, line.ItemID, line.Qty, movID.String())
-		if err != nil {
-			return nil, err
-		}
-		if s.costingEnabled && cost.TotalCost == 0 {
-			slog.Warn("production_consume posted with zero cost — item avg_cost is unset; finance will no-op",
-				"item_id", line.ItemID, "sku", sku, "batch", in.BatchBusinessID)
-		}
-		if err := s.emitInventoryMovementWithAttrs(ctx, tx, movID, models.MovementProductionConsume, line.ItemID, sku, &bin.ID, nil, line.Qty, lotKey, serialKey, batchID, cost, "", plantAttrs); err != nil {
-			return nil, err
+		for _, d := range draws {
+			movID, err := s.insertMovementTx(ctx, tx, movementInput{
+				MovementType:    models.MovementProductionConsume,
+				ItemID:          &line.ItemID,
+				FromBinID:       &bin.ID,
+				Qty:             d.Qty,
+				LotKey:          lotKey,
+				SerialKey:       serialKey,
+				RefType:         refType,
+				BatchBusinessID: batchID,
+				ActorID:         in.ActorID,
+				Department:      d.Department,
+			})
+			if err != nil {
+				return nil, err
+			}
+			// Material leaves stock at average cost, exactly as an issue does; it
+			// parks in WIP rather than going to COGS, because it is still an asset
+			// — just one being worked on.
+			cost, err := s.outboundCostTx(ctx, tx, line.ItemID, d.Qty, movID.String())
+			if err != nil {
+				return nil, err
+			}
+			if s.costingEnabled && cost.TotalCost == 0 {
+				slog.Warn("production_consume posted with zero cost — item avg_cost is unset; finance will no-op",
+					"item_id", line.ItemID, "sku", sku, "batch", in.BatchBusinessID)
+			}
+			if err := s.emitInventoryMovementWithAttrs(ctx, tx, movID, models.MovementProductionConsume, line.ItemID, sku, &bin.ID, nil, d.Qty, lotKey, serialKey, batchID, cost, "", plantAttrs); err != nil {
+				return nil, err
+			}
 		}
 		eventLines = append(eventLines, map[string]any{
-			"item_id": line.ItemID.String(),
-			"qty":     line.Qty,
-			"bin":     binCode,
+			"item_id":    line.ItemID.String(),
+			"qty":        line.Qty,
+			"bin":        binCode,
+			"department": dept,
 		})
 	}
 
@@ -136,6 +148,9 @@ type ProductionOutputInput struct {
 	FacilityCode    string
 	PlantCode       string
 	ActorID         *uuid.UUID
+	// Department is whose stock the output becomes (nil = the item's
+	// department; pointer to "" = General).
+	Department *string
 }
 
 func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) (map[string]any, error) {
@@ -162,11 +177,15 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 		return nil, err
 	}
 	lotKey, serialKey := normalizeKeys(in.LotKey, "")
+	dept, err := lineTargetDepartment(ctx, tx, in.ItemID, in.Department)
+	if err != nil {
+		return nil, err
+	}
 	status := models.StatusAvailable
 	if in.QCHold {
 		status = models.StatusHold
 	}
-	if err := s.adjustBalanceTx(ctx, tx, balanceKey{in.ItemID, bin.ID, lotKey, serialKey}, in.Qty, status); err != nil {
+	if err := s.adjustBalanceTx(ctx, tx, balanceKey{in.ItemID, bin.ID, lotKey, serialKey, dept}, in.Qty, status); err != nil {
 		return nil, err
 	}
 	if lotKey != "" {
@@ -193,6 +212,7 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 		BatchBusinessID: batchID,
 		ActorID:         in.ActorID,
 		Attrs:           movAttrs,
+		Department:      dept,
 	})
 	if err != nil {
 		return nil, err
@@ -224,6 +244,7 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 			"bin_code":          binCode,
 			"lot_key":           lotKey,
 			"qc_hold":           in.QCHold,
+			"department":        dept,
 		}
 		if plant != "" {
 			data["plant_code"] = plant

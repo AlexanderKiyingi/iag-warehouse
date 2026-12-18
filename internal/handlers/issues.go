@@ -110,8 +110,9 @@ func (a *API) PostIssue(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		iss, err := a.Store.PostIssue(c.Request.Context(), id, actorID)
 		if err != nil {
-			if err == store.ErrInsufficientStock {
-				return http.StatusUnprocessableEntity, gin.H{"error": "insufficient stock"}
+			if errors.Is(err, store.ErrInsufficientStock) {
+				// The message names the department whose stock ran short.
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
 			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
@@ -140,6 +141,12 @@ func (a *API) bindIssueInput(c *gin.Context) (store.CreateIssueInput, *uuid.UUID
 			BinCode   string  `json:"bin_code"`
 			LotKey    string  `json:"lot_key"`
 			SerialKey string  `json:"serial_key"`
+			// Department is whose stock the line draws (its own first, then
+			// General): a department code or name, or "General". Empty means
+			// the issue's department when that names a stock pool (an HR
+			// department, or before the switch to HR codes a department
+			// some stock or item is kept under), else the item's department.
+			Department string `json:"department"`
 		} `json:"lines"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
@@ -164,6 +171,7 @@ func (a *API) bindIssueInput(c *gin.Context) (store.CreateIssueInput, *uuid.UUID
 		}
 		lines = append(lines, store.IssueLineInput{
 			ItemID: itemID, Qty: l.Qty, UOM: uom, BinCode: binCode, LotKey: l.LotKey, SerialKey: l.SerialKey,
+			Department: departmentBody(l.Department),
 		})
 	}
 	var createdBy *uuid.UUID

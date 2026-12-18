@@ -26,16 +26,16 @@ func NewBridge(bus *events.Bus) *Bridge {
 // so this contract is safe to ship ahead of the costing engine. See
 // docs/PERPETUAL_INVENTORY_EVENTS.md.
 type MovementPayload struct {
-	MovementID      string         `json:"movement_id"`
-	MovementType    string         `json:"movement_type"`
-	ItemID          string         `json:"item_id"`
-	SKU             string         `json:"sku"`
-	FromBinID       string         `json:"from_bin_id,omitempty"`
-	ToBinID         string         `json:"to_bin_id,omitempty"`
-	Qty             float64        `json:"qty"`
-	LotKey          string         `json:"lot_key"`
-	SerialKey       string         `json:"serial_key"`
-	BatchBusinessID string         `json:"batch_business_id,omitempty"`
+	MovementID      string  `json:"movement_id"`
+	MovementType    string  `json:"movement_type"`
+	ItemID          string  `json:"item_id"`
+	SKU             string  `json:"sku"`
+	FromBinID       string  `json:"from_bin_id,omitempty"`
+	ToBinID         string  `json:"to_bin_id,omitempty"`
+	Qty             float64 `json:"qty"`
+	LotKey          string  `json:"lot_key"`
+	SerialKey       string  `json:"serial_key"`
+	BatchBusinessID string  `json:"batch_business_id,omitempty"`
 	// PlantCode is the MES plant (production facility) when the movement came
 	// from a production consume/output. Finance puts it on the journal memo.
 	PlantCode string         `json:"plant_code,omitempty"`
@@ -53,6 +53,13 @@ type MovementPayload struct {
 	// changes who accounts for it. Empty means "no upstream document" and the
 	// movement is accounted for here, as it always was.
 	SourceDocType string `json:"source_doc_type,omitempty"`
+
+	// Department is whose stock moved: an HR department code, or "" for General
+	// (no department) stock and for movements posted before migration 043.
+	// ToDepartment is whose stock it became, on transfer and
+	// department_transfer movements; empty on every other kind.
+	Department   string `json:"department"`
+	ToDepartment string `json:"to_department"`
 }
 
 // SourceDocProcurementGRN marks a movement raised by a procurement goods-receipt
@@ -93,6 +100,10 @@ func (b *Bridge) EmitMovementPosted(ctx context.Context, tx pgx.Tx, payload Move
 	if payload.Attrs != nil {
 		data["attrs"] = payload.Attrs
 	}
+	// Whose stock moved, as HR department codes ('' = General); the bus adds
+	// department_name / to_department_name beside them.
+	data["department"] = payload.Department
+	data["to_department"] = payload.ToDepartment
 	// Emitted regardless of whether a cost was computed: it says who accounts
 	// for the movement, which is true even when the valuation is not yet known.
 	if payload.SourceDocType != "" {

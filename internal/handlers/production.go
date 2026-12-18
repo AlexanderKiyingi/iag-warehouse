@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,9 @@ func (a *API) ProductionConsume(c *gin.Context) {
 			Qty     float64 `json:"qty"`
 			BinCode string  `json:"bin_code"`
 			LotKey  string  `json:"lot_key"`
+			// Department is whose stock is consumed (empty = the item's
+			// department): its own first, then General.
+			Department string `json:"department"`
 		} `json:"lines"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil || body.BatchBusinessID == "" {
@@ -35,6 +39,7 @@ func (a *API) ProductionConsume(c *gin.Context) {
 		}
 		lines = append(lines, store.ProductionConsumeLine{
 			ItemID: itemID, Qty: l.Qty, BinCode: l.BinCode, LotKey: l.LotKey,
+			Department: departmentBody(l.Department),
 		})
 	}
 	var actorID *uuid.UUID
@@ -50,10 +55,11 @@ func (a *API) ProductionConsume(c *gin.Context) {
 			ActorID:         actorID,
 		})
 		if err != nil {
-			if err == store.ErrInsufficientStock {
-				return http.StatusUnprocessableEntity, gin.H{"error": "insufficient stock"}
+			if errors.Is(err, store.ErrInsufficientStock) {
+				// The message names the department whose stock ran short.
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, result
 	})
@@ -70,6 +76,9 @@ func (a *API) ProductionOutput(c *gin.Context) {
 		QCHold          bool    `json:"qc_hold"`
 		FacilityCode    string  `json:"facility_code"`
 		PlantCode       string  `json:"plant_code"`
+		// Department is whose stock the output becomes (empty = the item's
+		// department, "General" = stock with no department).
+		Department string `json:"department"`
 	}
 	// bin_code may be omitted: the store picks a facility default (or receiving) bin.
 	if err := bindJSONCoerced(c, &body); err != nil || body.BatchBusinessID == "" || body.ItemID == "" || body.Qty <= 0 {
@@ -100,9 +109,10 @@ func (a *API) ProductionOutput(c *gin.Context) {
 			FacilityCode:    body.FacilityCode,
 			PlantCode:       body.PlantCode,
 			ActorID:         actorID,
+			Department:      departmentBody(body.Department),
 		})
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, result
 	})

@@ -18,6 +18,13 @@ type TransferLineInput struct {
 	ToBinCode   string
 	LotKey      string
 	SerialKey   string
+	// Department is whose stock leaves the source bin (nil = the item's
+	// department; pointer to "" = General). Only that department's stock
+	// moves: a transfer never falls back on General.
+	Department *string
+	// ToDepartment is whose stock it becomes in the destination bin (nil =
+	// the same department).
+	ToDepartment *string
 }
 
 type CreateTransferInput struct {
@@ -76,13 +83,26 @@ func (s *Store) CreateTransfer(ctx context.Context, in CreateTransferInput) (mod
 			return tr, err
 		}
 		lotKey, serialKey := normalizeKeys(line.LotKey, line.SerialKey)
+		fromDept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
+		if err != nil {
+			return tr, err
+		}
+		toDept := fromDept
+		if line.ToDepartment != nil {
+			toDept, err = resolveDepartment(ctx, tx, *line.ToDepartment)
+			if err != nil {
+				return tr, err
+			}
+		}
 		var tl models.TransferLine
 		err = tx.QueryRow(ctx, `
-			INSERT INTO wh_transfer_lines (transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			RETURNING id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key`,
-			tr.ID, line.ItemID, line.Qty, fromBin.ID, toBin.ID, lotKey, serialKey,
-		).Scan(&tl.ID, &tl.TransferID, &tl.ItemID, &tl.Qty, &tl.FromBinID, &tl.ToBinID, &tl.LotKey, &tl.SerialKey)
+			INSERT INTO wh_transfer_lines (transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key,
+				department, to_department)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			RETURNING id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department`,
+			tr.ID, line.ItemID, line.Qty, fromBin.ID, toBin.ID, lotKey, serialKey, fromDept, toDept,
+		).Scan(&tl.ID, &tl.TransferID, &tl.ItemID, &tl.Qty, &tl.FromBinID, &tl.ToBinID, &tl.LotKey, &tl.SerialKey,
+			&tl.Department, &tl.ToDepartment)
 		if err != nil {
 			return tr, err
 		}
@@ -112,7 +132,8 @@ func (s *Store) postTransfer(ctx context.Context, transferID uuid.UUID, actorID 
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT tl.item_id, tl.qty, tl.from_bin_id, tl.to_bin_id, tl.lot_key, tl.serial_key, i.sku
+		SELECT tl.item_id, tl.qty, tl.from_bin_id, tl.to_bin_id, tl.lot_key, tl.serial_key, i.sku,
+		       tl.department, tl.to_department
 		FROM wh_transfer_lines tl JOIN wh_items i ON i.id = tl.item_id WHERE tl.transfer_id = $1`, transferID)
 	if err != nil {
 		return models.Transfer{}, err
@@ -121,11 +142,12 @@ func (s *Store) postTransfer(ctx context.Context, transferID uuid.UUID, actorID 
 		itemID, fromBin, toBin uuid.UUID
 		qty                    float64
 		lotKey, serialKey, sku string
+		dept, toDept           string
 	}
 	var lines []lineRow
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.fromBin, &l.toBin, &l.lotKey, &l.serialKey, &l.sku); err != nil {
+		if err := rows.Scan(&l.itemID, &l.qty, &l.fromBin, &l.toBin, &l.lotKey, &l.serialKey, &l.sku, &l.dept, &l.toDept); err != nil {
 			rows.Close()
 			return models.Transfer{}, err
 		}
@@ -136,10 +158,10 @@ func (s *Store) postTransfer(ctx context.Context, transferID uuid.UUID, actorID 
 	refType := refType("transfer")
 	for _, l := range lines {
 		lotKey, serialKey := normalizeKeys(l.lotKey, l.serialKey)
-		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{l.itemID, l.fromBin, lotKey, serialKey}, l.qty); err != nil {
+		if err := s.deductAvailableBalanceTx(ctx, tx, balanceKey{l.itemID, l.fromBin, lotKey, serialKey, l.dept}, l.qty); err != nil {
 			return models.Transfer{}, err
 		}
-		if err := s.adjustBalanceTx(ctx, tx, balanceKey{l.itemID, l.toBin, lotKey, serialKey}, l.qty, models.StatusAvailable); err != nil {
+		if err := s.adjustBalanceTx(ctx, tx, balanceKey{l.itemID, l.toBin, lotKey, serialKey, l.toDept}, l.qty, models.StatusAvailable); err != nil {
 			return models.Transfer{}, err
 		}
 		movID, err := s.insertMovementTx(ctx, tx, movementInput{
@@ -153,6 +175,8 @@ func (s *Store) postTransfer(ctx context.Context, transferID uuid.UUID, actorID 
 			RefType:      refType,
 			RefID:        &transferID,
 			ActorID:      actorID,
+			Department:   l.dept,
+			ToDepartment: l.toDept,
 		})
 		if err != nil {
 			return models.Transfer{}, err
@@ -267,7 +291,7 @@ func (s *Store) GetTransfer(ctx context.Context, id uuid.UUID) (models.Transfer,
 		return tr, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key
+		SELECT id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department
 		FROM wh_transfer_lines WHERE transfer_id = $1`, id)
 	if err != nil {
 		return tr, err
@@ -275,7 +299,8 @@ func (s *Store) GetTransfer(ctx context.Context, id uuid.UUID) (models.Transfer,
 	defer rows.Close()
 	for rows.Next() {
 		var l models.TransferLine
-		if err := rows.Scan(&l.ID, &l.TransferID, &l.ItemID, &l.Qty, &l.FromBinID, &l.ToBinID, &l.LotKey, &l.SerialKey); err != nil {
+		if err := rows.Scan(&l.ID, &l.TransferID, &l.ItemID, &l.Qty, &l.FromBinID, &l.ToBinID, &l.LotKey, &l.SerialKey,
+			&l.Department, &l.ToDepartment); err != nil {
 			return tr, err
 		}
 		tr.Lines = append(tr.Lines, l)

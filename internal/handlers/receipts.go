@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -94,15 +95,19 @@ func (a *API) CreateReceipt(c *gin.Context) {
 
 func (a *API) CreateReceiptFromGRN(c *gin.Context) {
 	var body struct {
-		GRNID string            `json:"grn_id"`
-		POID  string            `json:"po_id"`
-		Lines []receiptLineBody `json:"lines"`
+		GRNID string `json:"grn_id"`
+		POID  string `json:"po_id"`
+		// Department is the receiving department (the requisition's), used
+		// for lines that name none; else each line takes its item's.
+		Department string            `json:"department"`
+		Dept       string            `json:"dept"`
+		Lines      []receiptLineBody `json:"lines"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil || body.GRNID == "" || len(body.Lines) == 0 {
 		badRequest(c, "grn_id and lines are required")
 		return
 	}
-	lines, err := a.receiptLinesFromBody(c.Request.Context(), body.Lines)
+	lines, err := a.receiptLinesFromBody(c.Request.Context(), body.Lines, body.Department, body.Dept)
 	if err != nil {
 		badRequest(c, err.Error())
 		return
@@ -136,8 +141,9 @@ func (a *API) PostReceipt(c *gin.Context) {
 			if err == store.ErrNotFound {
 				return http.StatusNotFound, gin.H{"error": "not found"}
 			}
-			if err == store.ErrInsufficientStock {
-				return http.StatusUnprocessableEntity, gin.H{"error": "insufficient stock"}
+			if errors.Is(err, store.ErrInsufficientStock) {
+				// The message names the department whose stock ran short.
+				return http.StatusUnprocessableEntity, gin.H{"error": insufficientStockMessage(err)}
 			}
 			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
@@ -154,11 +160,19 @@ type receiptLineBody struct {
 	LotKey          string  `json:"lot_key"`
 	BatchBusinessID string  `json:"batch_business_id"`
 	UnitCost        float64 `json:"unit_cost"` // purchase cost per unit (from PO/GRN)
+	// Department is whose stock the line receives: a department name,
+	// "General" for stock with no department, or empty for the item's own
+	// department. Dept is accepted as an alias (procurement's spelling).
+	Department string `json:"department"`
+	Dept       string `json:"dept"`
 }
 
-func (a *API) receiptLinesFromBody(ctx context.Context, lines []receiptLineBody) ([]store.ReceiptLineInput, error) {
+// receiptLinesFromBody builds store lines. headerDept is a document-level
+// department (from-grn only) that applies to lines naming none.
+func (a *API) receiptLinesFromBody(ctx context.Context, lines []receiptLineBody, headerDept ...string) ([]store.ReceiptLineInput, error) {
 	var out []store.ReceiptLineInput
 	for _, l := range lines {
+		dept := firstNonBlank(append([]string{l.Department, l.Dept}, headerDept...)...)
 		itemID, err := a.resolveItemID(ctx, l.ItemID, l.ItemSKU)
 		if err != nil {
 			return nil, err
@@ -170,6 +184,7 @@ func (a *API) receiptLinesFromBody(ctx context.Context, lines []receiptLineBody)
 		out = append(out, store.ReceiptLineInput{
 			ItemID: itemID, Qty: l.Qty, UOM: uom, BinCode: l.BinCode,
 			LotKey: l.LotKey, BatchBusinessID: strPtr(l.BatchBusinessID), UnitCost: l.UnitCost,
+			Department: departmentBody(dept),
 		})
 	}
 	return out, nil
