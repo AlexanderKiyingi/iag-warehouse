@@ -278,12 +278,16 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 			// is actually on, and what it has missed if it is not.
 			admin.GET("/valuation-health", api.ValuationHealth)
 			// Move department values written before HR codes (043's text
-			// backfill, or anything accepted while the HR copy was empty)
-			// onto HR codes. GET is the dry run. Applying rewrites whose
+			// backfill, or anything written before the switch) onto HR
+			// codes; POST takes manual mappings and dry_run. GET is the dry run. Applying rewrites whose
 			// stock a balance is, and can merge balances, which is a stock
 			// adjustment in all but name, so it also needs adjust_stock.
 			admin.GET("/departments/remap", api.PlanDepartmentRemap)
 			admin.POST("/departments/remap", appmw.RequirePermission("warehouse.adjust_stock"), api.ApplyDepartmentRemap)
+			// The switch to HR codes: on after a finished remap (the remap
+			// turns it on itself), off to go back to values as stored.
+			admin.GET("/departments/enforce", api.GetDepartmentMode)
+			admin.POST("/departments/enforce", appmw.RequirePermission("warehouse.adjust_stock"), api.SetDepartmentMode)
 		}
 	}
 

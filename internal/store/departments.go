@@ -16,14 +16,17 @@ import (
 // Stock per department (migration 043).
 //
 // A stock position is (item, bin, lot, serial, department). Department values
-// are HR department codes (migration 044; see hr_departments.go for how a
-// caller's value is resolved); "" is General (no department) stock, which any
-// department may fall back on.
+// are the stored text until the switch to HR codes and HR department codes
+// after it (migration 044; see hr_departments.go for how a caller's value is
+// resolved); "" is General (no department) stock, which any department may
+// fall back on.
 //
 // The rules every write path follows:
 //
 //   - A line's department defaults to its item's department when the caller
-//     names none (ResolveLineDepartment).
+//     names none (lineDepartment / lineTargetDepartment); an issue line's
+//     defaults to the issue's department first, when that names a stock pool
+//     (headerDepartment).
 //   - Issues, production consumption and picks draw only from the line's
 //     department, then from General when that runs out, never from another
 //     named department (planDepartmentDraw with fallback).
@@ -252,24 +255,62 @@ func itemDepartment(ctx context.Context, q interface {
 	return dept, err
 }
 
-// lineDepartment resolves a line's department to the HR code to store: the
-// one the caller named (code or exact HR name), else the item's own. Either
-// goes through resolveDepartment, so an unknown or inactive department is
-// refused (400) while the HR copy is filled, and accepted as typed while it
-// is empty. When the line named none and the item's department is unknown the
-// error says so, since the fix is on the item.
+// lineDepartment is the department a line TAKES stock from: the one the
+// caller named (resolveSourceDepartment: before the switch as typed; after it
+// any HR department, active or not, or a value this item still has stock
+// under), else the item's own (itemDefaultDepartment, never refused). See
+// hr_departments.go.
 func lineDepartment(ctx context.Context, q deptQuerier, itemID uuid.UUID, requested *string) (string, error) {
+	if requested != nil {
+		return resolveSourceDepartment(ctx, q, itemID, *requested)
+	}
+	return itemDefaultDepartment(ctx, q, itemID)
+}
+
+// lineTargetDepartment is the department a line ADDS stock to: the one the
+// caller named (resolveDepartment: after the switch, an active HR department
+// only), else the item's own (itemDefaultDepartment, never refused, so goods
+// for an item whose department HR has closed are still received).
+func lineTargetDepartment(ctx context.Context, q deptQuerier, itemID uuid.UUID, requested *string) (string, error) {
 	if requested != nil {
 		return resolveDepartment(ctx, q, *requested)
 	}
-	dept, err := itemDepartment(ctx, q, itemID)
+	return itemDefaultDepartment(ctx, q, itemID)
+}
+
+// headerDepartment is the department an issue's lines draw from when they
+// name none: the issue's own department, when it names a stock pool — after
+// the switch, an HR department (active or not); before it, a value some stock
+// or item is already kept under. Otherwise nil, and each line takes its
+// item's department as before. An issue's department is free text saying who
+// took the goods, so a value that names no pool (a person, a crew) must not
+// turn the line into a draw on General stock alone.
+func headerDepartment(ctx context.Context, q deptQuerier, header *string) (*string, error) {
+	if header == nil || strings.TrimSpace(*header) == "" {
+		return nil, nil
+	}
+	key, known, enforced, err := departmentKey(ctx, q, *header)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	code, err := resolveDepartment(ctx, q, dept)
-	var unknown *UnknownDepartmentError
-	if errors.As(err, &unknown) {
-		unknown.FromItem = true
+	if key == "" {
+		// "General" as the issue's department: draw General.
+		return &key, nil
 	}
-	return code, err
+	if enforced {
+		if !known {
+			return nil, nil
+		}
+		return &key, nil
+	}
+	var inUse bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM wh_stock_balances WHERE department = $1)
+		    OR EXISTS (SELECT 1 FROM wh_items WHERE TRIM(department) = $1)`, key).Scan(&inUse); err != nil {
+		return nil, err
+	}
+	if !inUse {
+		return nil, nil
+	}
+	return &key, nil
 }

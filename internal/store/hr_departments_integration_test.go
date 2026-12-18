@@ -67,7 +67,9 @@ func TestDepartmentProjectionUpsert(t *testing.T) {
 	if _, a := readDepartment(t, s, ctx, code); a {
 		t.Fatal("deactivated event left the department active")
 	}
-	// Inactive: a write naming it is refused once the copy is non-empty.
+	// Inactive: after the switch to HR codes, naming it to add stock is
+	// refused.
+	setHRCodesEnforced(t, s, ctx, true)
 	if _, err := s.ResolveDepartment(ctx, code); !IsUnknownDepartment(err) {
 		t.Fatalf("inactive department accepted: %v", err)
 	}
@@ -116,6 +118,7 @@ func TestSyncDepartmentsMarksMissingInactive(t *testing.T) {
 
 func TestResolveDepartmentAgainstCopy(t *testing.T) {
 	s, ctx := testPool(t)
+	setHRCodesEnforced(t, s, ctx, true)
 	code := "R" + strings.ToUpper(uuid.NewString()[:8])
 	addTestDepartment(t, s, ctx, code, "Dept "+code)
 	for _, in := range []string{code, strings.ToLower(code), "dept " + strings.ToLower(code)} {
@@ -146,6 +149,7 @@ func TestResolveDepartmentAgainstCopy(t *testing.T) {
 
 func TestDepartmentRemapApply(t *testing.T) {
 	s, ctx := testPool(t)
+	setHRCodesEnforced(t, s, ctx, false)
 	f := newFixture(t, s, ctx)
 	code := "M" + strings.ToUpper(uuid.NewString()[:8])
 	name := "Motor Pool " + f.suffix
@@ -169,7 +173,7 @@ func TestDepartmentRemapApply(t *testing.T) {
 	exec(`UPDATE wh_items SET department = $2 WHERE id = $1`, f.item.ID, name)
 	exec(`INSERT INTO wh_stock_thresholds (item, dept, min_qty) VALUES ($1, $2, 1)`, f.item.SKU, strings.ToLower(code))
 
-	plan, err := s.PlanDepartmentRemap(ctx)
+	plan, err := s.PlanDepartmentRemap(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +191,16 @@ func TestDepartmentRemapApply(t *testing.T) {
 		t.Fatalf("the dry run changed something: %v", bal)
 	}
 
-	applied, err := s.ApplyDepartmentRemap(ctx)
+	applied, err := s.ApplyDepartmentRemap(ctx, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !applied.Applied {
 		t.Fatal("not applied")
+	}
+	// The unmatched value is left, so the switch stays off.
+	if applied.HRCodesEnforced || applied.Left == "" {
+		t.Fatalf("switch turned on with %q unmatched: %+v", unmatched, applied)
 	}
 	bal := deptRows(t, s, ctx, f.item.ID)
 	if len(bal) != 2 || bal[code] != [2]float64{9, 2} || bal[unmatched] != [2]float64{6, 0} {
@@ -206,7 +214,7 @@ func TestDepartmentRemapApply(t *testing.T) {
 	}
 
 	// Idempotent: a second run finds nothing of ours to change.
-	again, err := s.ApplyDepartmentRemap(ctx)
+	again, err := s.ApplyDepartmentRemap(ctx, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +230,7 @@ func TestDepartmentRemapApply(t *testing.T) {
 
 func TestDepartmentRemapHoldsBackAConflict(t *testing.T) {
 	s, ctx := testPool(t)
+	setHRCodesEnforced(t, s, ctx, false)
 	f := newFixture(t, s, ctx)
 	code := "H" + strings.ToUpper(uuid.NewString()[:8])
 	name := "Held " + f.suffix
@@ -236,7 +245,7 @@ func TestDepartmentRemapHoldsBackAConflict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	plan, err := s.ApplyDepartmentRemap(ctx)
+	plan, err := s.ApplyDepartmentRemap(ctx, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

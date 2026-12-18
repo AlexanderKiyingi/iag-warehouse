@@ -209,6 +209,11 @@ BEGIN
 END
 $$;
 
+-- A pick request line that needs its department's stock and General becomes
+-- two pick lines; request_line (1-based position in the request) lets the
+-- caller match them back. Null for lines created before this migration.
+ALTER TABLE wh_pick_lines ADD COLUMN IF NOT EXISTS request_line INTEGER;
+
 -- Belt and braces: to_department is added with department above, but make
 -- sure it exists even where department was already present.
 ALTER TABLE wh_transfer_lines ADD COLUMN IF NOT EXISTS to_department TEXT NOT NULL DEFAULT '';

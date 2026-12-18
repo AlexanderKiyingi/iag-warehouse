@@ -13,8 +13,8 @@ import (
 // The department remap (migration 044, inventory plan A1).
 //
 // Migration 043 backfilled stock departments from wh_items.department as
-// typed ("Fleet", "fleet ", "Maintenance"), and while the HR copy is empty a
-// write accepts whatever it is sent. HR codes are not known when a migration
+// typed ("Fleet", "fleet ", "Maintenance"), and until the switch to HR codes
+// a write stores whatever it is sent. HR codes are not known when a migration
 // runs, so moving those values onto codes is an admin action, run once HR has
 // been synced:
 //
@@ -22,9 +22,21 @@ import (
 //	POST /api/v1/admin/departments/remap   apply, in one transaction
 //
 // Every distinct non-empty department value in the tables below is matched
-// against the copy: an exact code (any case) first, else an exact name (any
-// case, active departments preferred), else UNMATCHED. Unmatched values are
-// left as they are and listed. Running it again finds nothing left to change.
+// against the copy: a manual mapping the admin sent first ({"mappings":
+// {"Fleet": "FLEET-TRANSPORT"}}, for values HR's names do not match, or "" /
+// "General" to fold a value into General stock), else an exact code (any
+// case), else an exact name (any case, active departments preferred), else
+// UNMATCHED. Unmatched values are left as they are and listed. Running it
+// again finds nothing left to change.
+//
+// When an apply leaves nothing unmatched or held back it also turns the
+// switch to HR codes on (wh_department_settings, see hr_departments.go), in
+// the same transaction. Until then every department is used as stored, so a
+// partial remap changes no write's behaviour; re-run it (with mappings for
+// what is left) until the switch comes on. A write that raced the apply is
+// either finished before it or starts after it (the switch row is locked),
+// but anything written by an instance still running older code is not: run
+// the dry run again after the deploy and re-apply if it shows anything.
 //
 // Stock balances, count lines and handling-unit contents are keyed on
 // department, so two values that land on the same code at one position
@@ -93,6 +105,7 @@ const (
 	RemapMatchName      = "name"
 	RemapMatchBlank     = "blank"
 	RemapMatchUnmatched = "unmatched"
+	RemapMatchManual    = "manual"
 )
 
 // RemapSource is how many rows of one column hold a value.
@@ -105,7 +118,8 @@ type RemapSource struct {
 // RemapValue is one distinct department value and what it maps to.
 type RemapValue struct {
 	Value string `json:"value"`
-	// Match is code, name, blank (whitespace only: General) or unmatched.
+	// Match is manual (an admin's mapping), code, name, blank (whitespace
+	// only: General) or unmatched.
 	Match      string `json:"match"`
 	MapsTo     string `json:"maps_to"`
 	MapsToName string `json:"maps_to_name,omitempty"`
@@ -146,8 +160,13 @@ type RemapPlan struct {
 	Conflicts         []RemapConflict `json:"conflicts"`
 	ValuesToChange    int             `json:"values_to_change"`
 	Applied           bool            `json:"applied"`
-	RowsUpdated       int64           `json:"rows_updated"`
-	RowsMerged        int64           `json:"rows_merged_away"`
+	// HRCodesEnforced is the switch after this call: an apply that leaves
+	// nothing unmatched or held back turns it on.
+	HRCodesEnforced bool `json:"hr_codes_enforced"`
+	// Left says what still stops the switch coming on, "" when nothing.
+	Left        string `json:"left,omitempty"`
+	RowsUpdated int64  `json:"rows_updated"`
+	RowsMerged  int64  `json:"rows_merged_away"`
 }
 
 // ErrDepartmentCopyEmpty refuses an apply before HR has been synced: every
@@ -195,7 +214,7 @@ func matchRemapValue(value string, depts []DepartmentRef) (code, match, note str
 
 // planRemapValues matches every value and returns the mapping of the values
 // that change (value → code).
-func planRemapValues(sources map[string][]RemapSource, depts []DepartmentRef) ([]RemapValue, map[string]string) {
+func planRemapValues(sources map[string][]RemapSource, depts []DepartmentRef, manual map[string]string) ([]RemapValue, map[string]string) {
 	names := map[string]string{}
 	for _, d := range depts {
 		names[d.Code] = d.Name
@@ -209,9 +228,15 @@ func planRemapValues(sources map[string][]RemapSource, depts []DepartmentRef) ([
 	mapping := map[string]string{}
 	for _, v := range keys {
 		code, match, note := matchRemapValue(v, depts)
+		if m, ok := manual[strings.TrimSpace(v)]; ok {
+			code, match, note = m, RemapMatchManual, ""
+		}
 		rv := RemapValue{Value: v, Match: match, MapsTo: code, Note: note, Sources: sources[v]}
-		if match == RemapMatchCode || match == RemapMatchName {
+		if match == RemapMatchCode || match == RemapMatchName || match == RemapMatchManual {
 			rv.MapsToName = names[code]
+			if code == "" {
+				rv.MapsToName = GeneralDepartmentName
+			}
 		}
 		if match != RemapMatchUnmatched && code != v {
 			rv.Change = true
@@ -439,9 +464,13 @@ func remapKeyedRows(ctx context.Context, q deptQuerier, mapping map[string]strin
 
 // buildRemapPlan reads everything and plans, on q (the pool for a dry run,
 // the transaction for an apply).
-func buildRemapPlan(ctx context.Context, q deptQuerier, forUpdate bool) (RemapPlan, map[string]string, map[string]keyedPlan, error) {
+func buildRemapPlan(ctx context.Context, q deptQuerier, forUpdate bool, manual map[string]string) (RemapPlan, map[string]string, map[string]keyedPlan, error) {
 	var plan RemapPlan
 	depts, err := listDepartmentRefs(ctx, q)
+	if err != nil {
+		return plan, nil, nil, err
+	}
+	manual, err = normalizeManualMappings(manual, depts)
 	if err != nil {
 		return plan, nil, nil, err
 	}
@@ -453,7 +482,7 @@ func buildRemapPlan(ctx context.Context, q deptQuerier, forUpdate bool) (RemapPl
 	if err != nil {
 		return plan, nil, nil, err
 	}
-	values, mapping := planRemapValues(sources, depts)
+	values, mapping := planRemapValues(sources, depts, manual)
 	rows, err := remapKeyedRows(ctx, q, mapping, forUpdate)
 	if err != nil {
 		return plan, nil, nil, err
@@ -505,10 +534,48 @@ func listDepartmentRefs(ctx context.Context, q deptQuerier) ([]DepartmentRef, er
 	return out, rows.Err()
 }
 
-// PlanDepartmentRemap is the dry run: it changes nothing.
-func (s *Store) PlanDepartmentRemap(ctx context.Context) (RemapPlan, error) {
-	plan, _, _, err := buildRemapPlan(ctx, s.pool, false)
-	return plan, err
+// normalizeManualMappings checks an admin's mappings: each value (trimmed,
+// matched exactly) must map onto a department in the copy, active or not (by
+// code, any case), or onto General ("" or "General").
+func normalizeManualMappings(manual map[string]string, depts []DepartmentRef) (map[string]string, error) {
+	if len(manual) == 0 {
+		return nil, nil
+	}
+	codes := map[string]bool{}
+	for _, d := range depts {
+		codes[d.Code] = true
+	}
+	out := make(map[string]string, len(manual))
+	for from, to := range manual {
+		f := strings.TrimSpace(from)
+		if f == "" {
+			return nil, fmt.Errorf("%w: a mapping needs the value to move", ErrInvalidArgument)
+		}
+		if isGeneral(to) {
+			out[f] = ""
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(to))
+		if !codes[code] {
+			return nil, fmt.Errorf("%w: mapping %q → %q: no HR department has that code", ErrInvalidArgument, f, to)
+		}
+		out[f] = code
+	}
+	return out, nil
+}
+
+// PlanDepartmentRemap is the dry run: it changes nothing. manual is the
+// admin's mappings (may be nil).
+func (s *Store) PlanDepartmentRemap(ctx context.Context, manual map[string]string) (RemapPlan, error) {
+	plan, _, _, err := buildRemapPlan(ctx, s.pool, false, manual)
+	if err != nil {
+		return plan, err
+	}
+	plan.Left = remapLeft(plan)
+	if m, err := s.GetDepartmentMode(ctx); err == nil {
+		plan.HRCodesEnforced = m.HRCodesEnforced
+	}
+	return plan, nil
 }
 
 // remapLockKey keeps two remaps from running at once.
@@ -517,7 +584,10 @@ const remapLockKey int64 = 0x5748_4445_5054_524d // "WHDEPTRM"
 // ApplyDepartmentRemap moves every matched value onto its code in one
 // transaction. Writes to the keyed tables are blocked (reads are not) while
 // it runs, so no stock moves between planning and applying.
-func (s *Store) ApplyDepartmentRemap(ctx context.Context) (RemapPlan, error) {
+//
+// If nothing is left unmatched or held back afterwards it turns the switch to
+// HR codes on. by is recorded against the switch.
+func (s *Store) ApplyDepartmentRemap(ctx context.Context, manual map[string]string, by string) (RemapPlan, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return RemapPlan{}, err
@@ -526,12 +596,18 @@ func (s *Store) ApplyDepartmentRemap(ctx context.Context) (RemapPlan, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, remapLockKey); err != nil {
 		return RemapPlan{}, err
 	}
+	// The switch row first (see hrCodesEnforced): every write that already
+	// read it finishes before this goes on, every later one waits for it.
+	enforced, err := lockDepartmentModeTx(ctx, tx)
+	if err != nil {
+		return RemapPlan{}, err
+	}
 	for _, t := range remapKeyedTables {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE`, t.Table)); err != nil {
 			return RemapPlan{}, err
 		}
 	}
-	plan, mapping, keyed, err := buildRemapPlan(ctx, tx, true)
+	plan, mapping, keyed, err := buildRemapPlan(ctx, tx, true, manual)
 	if err != nil {
 		return plan, err
 	}
@@ -561,10 +637,21 @@ func (s *Store) ApplyDepartmentRemap(ctx context.Context) (RemapPlan, error) {
 			plan.RowsUpdated += tag.RowsAffected()
 		}
 	}
+	// What is left once this is applied: the unmatched and held-back values
+	// stay where they are.
+	left := RemapPlan{DepartmentsInCopy: plan.DepartmentsInCopy, Unmatched: plan.Unmatched, HeldBack: plan.HeldBack}
+	plan.Left = remapLeft(left)
+	if plan.Left == "" && !enforced {
+		if err := setDepartmentModeTx(ctx, tx, true, by, "turned on by the department remap"); err != nil {
+			return plan, err
+		}
+		enforced = true
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return plan, err
 	}
 	plan.Applied = true
+	plan.HRCodesEnforced = enforced
 	return plan, nil
 }
 

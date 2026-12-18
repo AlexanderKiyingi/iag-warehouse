@@ -20,9 +20,10 @@ type IssueLineInput struct {
 	BinCode   string
 	LotKey    string
 	SerialKey string
-	// Department is whose stock the line draws (nil = the item's department;
-	// pointer to "" = General). Posting draws that department's stock first,
-	// then General, never another department's.
+	// Department is whose stock the line draws (pointer to "" = General; nil
+	// = the issue's department when it names a stock pool, else the item's
+	// department — see headerDepartment). Posting draws that department's
+	// stock first, then General, never another department's.
 	Department *string
 }
 
@@ -89,6 +90,13 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		return issue, err
 	}
 
+	// A line that names no department draws from the issue's department when
+	// that names a stock pool, else from its item's (headerDepartment).
+	defaultDept, err := headerDepartment(ctx, tx, in.Department)
+	if err != nil {
+		return issue, err
+	}
+
 	for _, line := range in.Lines {
 		// Interpret the line's unit before anything else looks at the quantity:
 		// bin selection has to search for the base-unit amount, not for "3" when
@@ -102,7 +110,11 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		// issuing parts on a maintenance WO) leave bin_code empty; resolve a
 		// concrete available bin here so delegation works without leaking
 		// warehouse layout into the calling service.
-		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
+		requested := line.Department
+		if requested == nil {
+			requested = defaultDept
+		}
+		dept, err := lineDepartment(ctx, tx, line.ItemID, requested)
 		if err != nil {
 			return issue, err
 		}

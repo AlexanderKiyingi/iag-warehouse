@@ -18,38 +18,38 @@ var testCopy = []DepartmentRef{
 
 func TestMatchDepartmentByCode(t *testing.T) {
 	for _, in := range []string{"FLEET", "fleet", "  Fleet "} {
-		code, fb, err := matchDepartment(in, testCopy, false)
-		if err != nil || fb || code != "FLEET" {
-			t.Errorf("%q: %q %v %v", in, code, fb, err)
+		code, err := matchDepartment(in, testCopy)
+		if err != nil || code != "FLEET" {
+			t.Errorf("%q: %q %v", in, code, err)
 		}
 	}
 }
 
 func TestMatchDepartmentByName(t *testing.T) {
 	for _, in := range []string{"Fleet & Transport", "fleet & transport", " MAINTENANCE "} {
-		code, _, err := matchDepartment(in, testCopy, false)
+		code, err := matchDepartment(in, testCopy)
 		if err != nil || (code != "FLEET" && code != "MAINT") {
 			t.Errorf("%q: %q %v", in, code, err)
 		}
 	}
 	// A name shared by an inactive and an active department is the active one.
-	if code, _, err := matchDepartment("quality", testCopy, false); err != nil || code != "QC" {
+	if code, err := matchDepartment("quality", testCopy); err != nil || code != "QC" {
 		t.Errorf("quality: %q %v", code, err)
 	}
 }
 
 func TestMatchDepartmentGeneral(t *testing.T) {
 	for _, in := range []string{"", "  ", "General", "general"} {
-		code, fb, err := matchDepartment(in, testCopy, false)
-		if err != nil || fb || code != "" {
-			t.Errorf("%q: %q %v %v", in, code, fb, err)
+		code, err := matchDepartment(in, testCopy)
+		if err != nil || code != "" {
+			t.Errorf("%q: %q %v", in, code, err)
 		}
 	}
 }
 
 func TestMatchDepartmentUnknownIsRefused(t *testing.T) {
 	for _, in := range []string{"Fleet-ish", "OLDQC", "oldqc"} { // unknown; inactive by code
-		_, _, err := matchDepartment(in, testCopy, false)
+		_, err := matchDepartment(in, testCopy)
 		var u *UnknownDepartmentError
 		if !errors.As(err, &u) || !errors.Is(err, ErrInvalidArgument) {
 			t.Fatalf("%q: want UnknownDepartmentError (400), got %v", in, err)
@@ -58,27 +58,94 @@ func TestMatchDepartmentUnknownIsRefused(t *testing.T) {
 			t.Errorf("message: %s", err)
 		}
 	}
-	_, _, err := matchDepartment("human resources", testCopy, false)
+	_, err := matchDepartment("human resources", testCopy)
 	var u *UnknownDepartmentError
 	if !errors.As(err, &u) || !reflect.DeepEqual(u.Ambiguous, []string{"HR1", "HR2"}) {
 		t.Fatalf("a shared name must be refused and list the codes: %v", err)
 	}
-	item := &UnknownDepartmentError{Value: "Stores", FromItem: true}
-	if !strings.Contains(item.Error(), "item's department") {
-		t.Errorf("item message: %s", item)
+	// An inactive department, by code or by name, says so: stock can still
+	// be taken from it, just not added.
+	for _, in := range []string{"OLDQC", " oldqc "} {
+		_, err := matchDepartment(in, testCopy)
+		var u *UnknownDepartmentError
+		if !errors.As(err, &u) || !u.Inactive || !strings.Contains(err.Error(), "closed") {
+			t.Errorf("%q: want an inactive-department error, got %v", in, err)
+		}
 	}
 }
 
-func TestMatchDepartmentEmptyCopyFallsBack(t *testing.T) {
-	// HR never synced (or the copy is empty): accept the trimmed value as
-	// typed, so stock keeps moving while HR is down.
-	code, fb, err := matchDepartment("  Fleet ", nil, true)
-	if err != nil || !fb || code != "Fleet" {
-		t.Fatalf("got %q %v %v", code, fb, err)
+func TestIsGeneral(t *testing.T) {
+	for _, in := range []string{"", "  ", "General", " general "} {
+		if !isGeneral(in) {
+			t.Errorf("%q should be General", in)
+		}
 	}
-	// With a copy, no candidate means refused, not fallback.
-	if _, fb, err := matchDepartment("Fleet-ish", nil, false); err == nil || fb {
-		t.Fatalf("non-empty copy must refuse: %v %v", fb, err)
+	for _, in := range []string{"Gen", "FLEET", "General stores"} {
+		if isGeneral(in) {
+			t.Errorf("%q is not General", in)
+		}
+	}
+}
+
+func TestNormalizeManualMappings(t *testing.T) {
+	got, err := normalizeManualMappings(map[string]string{
+		" Fleet ":     "fleet",   // code, any case
+		"Old stores":  "oldqc",   // an inactive department is a valid target
+		"Misc":        "General", // General
+		"Spare parts": "",        // General
+	}, testCopy)
+	want := map[string]string{"Fleet": "FLEET", "Old stores": "OLDQC", "Misc": "", "Spare parts": ""}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v %v, want %v", got, err, want)
+	}
+	if _, err := normalizeManualMappings(map[string]string{"Fleet": "NOPE"}, testCopy); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("an unknown code must be a 400: %v", err)
+	}
+	if _, err := normalizeManualMappings(map[string]string{"  ": "FLEET"}, testCopy); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("a blank value must be a 400: %v", err)
+	}
+	if m, err := normalizeManualMappings(nil, testCopy); err != nil || m != nil {
+		t.Fatalf("no mappings: %v %v", m, err)
+	}
+}
+
+func TestPlanRemapValuesManualMappingWins(t *testing.T) {
+	src := map[string][]RemapSource{
+		"Fleet":       {{Table: "wh_items", Column: "department", Rows: 1}}, // would match FLEET by code
+		"Fleet Dept":  {{Table: "wh_items", Column: "department", Rows: 1}}, // matches nothing
+		"Maintenance": {{Table: "wh_items", Column: "department", Rows: 1}},
+	}
+	values, mapping := planRemapValues(src, testCopy, map[string]string{"Fleet Dept": "FLEET", "Maintenance": ""})
+	want := map[string]string{"Fleet": "FLEET", "Fleet Dept": "FLEET", "Maintenance": ""}
+	if !reflect.DeepEqual(mapping, want) {
+		t.Fatalf("mapping %v, want %v", mapping, want)
+	}
+	for _, v := range values {
+		switch v.Value {
+		case "Fleet Dept":
+			if v.Match != RemapMatchManual || !v.Change || v.MapsToName != "Fleet & Transport" {
+				t.Errorf("manual: %+v", v)
+			}
+		case "Maintenance":
+			if v.Match != RemapMatchManual || v.MapsTo != "" || v.MapsToName != "General" {
+				t.Errorf("manual to General: %+v", v)
+			}
+		}
+	}
+}
+
+func TestRemapLeft(t *testing.T) {
+	if got := remapLeft(RemapPlan{DepartmentsInCopy: 3}); got != "" {
+		t.Fatalf("nothing left: %q", got)
+	}
+	got := remapLeft(RemapPlan{DepartmentsInCopy: 3, ValuesToChange: 2, Unmatched: []string{"Nobody"}, HeldBack: []string{"Held"}})
+	for _, want := range []string{"2 value(s)", "Nobody", "Held"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q missing %q", got, want)
+		}
+	}
+	if got := remapLeft(RemapPlan{}); !strings.Contains(got, "no HR departments") {
+		t.Errorf("empty copy: %q", got)
 	}
 }
 
@@ -122,7 +189,7 @@ func TestPlanRemapValues(t *testing.T) {
 		"Maintenance": {{Table: "wh_movements", Column: "department", Rows: 9}},
 		"Nobody":      {{Table: "wh_items", Column: "department", Rows: 1}},
 	}
-	values, mapping := planRemapValues(src, testCopy)
+	values, mapping := planRemapValues(src, testCopy, nil)
 	want := map[string]string{"Fleet": "FLEET", "Maintenance": "MAINT"}
 	if !reflect.DeepEqual(mapping, want) {
 		t.Fatalf("mapping %v, want %v", mapping, want)

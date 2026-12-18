@@ -177,7 +177,7 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 		return nil, err
 	}
 	lotKey, serialKey := normalizeKeys(in.LotKey, "")
-	dept, err := lineDepartment(ctx, tx, in.ItemID, in.Department)
+	dept, err := lineTargetDepartment(ctx, tx, in.ItemID, in.Department)
 	if err != nil {
 		return nil, err
 	}

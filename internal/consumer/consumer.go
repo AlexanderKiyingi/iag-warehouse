@@ -269,9 +269,10 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 	}
 	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched)
 	if err != nil {
-		// Only an item whose own department names no HR department gets
-		// here (grnDepartment already dropped an unknown GRN department).
-		// Retrying cannot fix it, so it goes to the DLQ for a person.
+		// A line that names no department takes its item's and is never
+		// refused for it, and grnDepartment already dropped a GRN
+		// department that cannot be received into, so this is a safety net:
+		// retrying cannot fix it, so it goes to the DLQ for a person.
 		if store.IsUnknownDepartment(err) {
 			return platformevents.Permanent(fmt.Errorf("GRN %s: %w", grnID, err))
 		}

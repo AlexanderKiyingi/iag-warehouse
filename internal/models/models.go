@@ -405,8 +405,13 @@ type PickLine struct {
 	LotKey     string         `json:"lot_key"`
 	// Department is whose stock the line reserved. A request line that needed
 	// General stock to cover it is split into one line per department.
-	Department string         `json:"department"`
-	PickedQty  float64        `json:"picked_qty"`
+	Department string `json:"department"`
+	// RequestLine is the 1-based position of the request line this pick line
+	// came from; two pick lines share it when one request line was split
+	// across its department and General. Null on lines created before it
+	// was recorded.
+	RequestLine *int    `json:"request_line"`
+	PickedQty   float64 `json:"picked_qty"`
 	// PickedSet distinguishes "nobody has been to this line yet" from "the picker
 	// went and found none" — both of which read zero on PickedQty alone.
 	PickedSet   bool       `json:"picked_set"`

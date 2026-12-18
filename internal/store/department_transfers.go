@@ -69,7 +69,11 @@ func (s *Store) CreateDepartmentTransfer(ctx context.Context, in DepartmentTrans
 	if err != nil {
 		return models.DepartmentTransfer{}, err
 	}
-	to, err := lineDepartment(ctx, tx, in.ItemID, in.ToDepartment)
+	// From may be any department this item has stock under, including one HR
+	// has closed or a value the remap left unmatched, so such stock can always
+	// be moved out; to must be one stock may be added to (an active HR
+	// department after the switch), or General.
+	to, err := lineTargetDepartment(ctx, tx, in.ItemID, in.ToDepartment)
 	if err != nil {
 		return models.DepartmentTransfer{}, err
 	}

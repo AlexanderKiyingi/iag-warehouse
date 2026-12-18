@@ -286,7 +286,10 @@ func TestLowStockPerDepartment(t *testing.T) {
 	byDept := map[string]LowStockItem{}
 	for _, r := range rows {
 		if r.ItemID == d.item.ID {
-			byDept[r.Department] = r
+			if r.Department != r.StockDepartment {
+				t.Fatalf("a department pool is charged to itself: %+v", r)
+			}
+			byDept[r.StockDepartment] = r
 		}
 	}
 	own, ok := byDept[d.own]

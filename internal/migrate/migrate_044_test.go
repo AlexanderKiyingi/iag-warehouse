@@ -20,14 +20,20 @@ func TestMigration044SplitsIntoWholeStatements(t *testing.T) {
 			stmts = append(stmts, c)
 		}
 	}
-	if len(stmts) != 3 {
-		t.Fatalf("got %d statements, want 3 (table, index, function): %q", len(stmts), stmts)
+	if len(stmts) != 6 {
+		t.Fatalf("got %d statements, want 6 (table, index, function, settings table, settings row, key function): %q", len(stmts), stmts)
 	}
 	for _, s := range stmts {
 		switch {
 		case strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS wh_departments"),
+			strings.HasPrefix(s, "CREATE TABLE IF NOT EXISTS wh_department_settings"),
 			strings.HasPrefix(s, "CREATE INDEX IF NOT EXISTS"):
-		case strings.HasPrefix(s, "CREATE OR REPLACE FUNCTION wh_department_code"):
+		case strings.HasPrefix(s, "INSERT INTO wh_department_settings"):
+			if !strings.Contains(s, "ON CONFLICT (id) DO NOTHING") {
+				t.Fatalf("settings row insert not re-runnable: %s", s)
+			}
+		case strings.HasPrefix(s, "CREATE OR REPLACE FUNCTION wh_department_code"),
+			strings.HasPrefix(s, "CREATE OR REPLACE FUNCTION wh_department_key"):
 			if !strings.HasSuffix(s, "LANGUAGE sql STABLE;") {
 				t.Fatalf("function cut short: %s", s)
 			}

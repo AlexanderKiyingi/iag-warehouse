@@ -172,6 +172,23 @@ func (s *Store) adjustBalanceTx(ctx context.Context, tx pgx.Tx, key balanceKey, 
 		if delta < 0 {
 			return insufficientIn(key.Department, false)
 		}
+		// A quality status belongs to the goods, not to who owns them: a new
+		// department row at a position whose other rows are on QC hold is on
+		// hold too, so receiving a held lot under another department cannot
+		// make part of it issuable (ReleaseQCHold then frees every row).
+		if status == models.StatusAvailable {
+			var held bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM wh_stock_balances
+				               WHERE item_id = $1 AND bin_id = $2 AND lot_key = $3 AND serial_key = $4
+				                 AND department <> $5 AND status = 'hold')`,
+				key.ItemID, key.BinID, lotKey, serialKey, key.Department).Scan(&held); err != nil {
+				return err
+			}
+			if held {
+				status = models.StatusHold
+			}
+		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO wh_stock_balances (item_id, bin_id, lot_key, serial_key, department, qty, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -286,7 +303,8 @@ type LowStockItem struct {
 	// drew the most of it on posted issues in the last 90 days, else "".
 	Department string `json:"department"`
 	// StockDepartment is the department whose stock pool is low, as stock
-	// stores it ("" = General).
+	// stores it: the HR code after the switch to HR codes, the stored text
+	// before it; "" = General.
 	StockDepartment string `json:"stock_department"`
 	// DepartmentName and StockDepartmentName are the HR names of Department
 	// and StockDepartment ("General" for '').
@@ -322,10 +340,13 @@ const lowStockDepartmentWindow = "90 days"
 // restricted, obsolete and blocked items are left out: they are not to be
 // restocked automatically.
 //
-// Departments are compared as HR codes: every stored value (balances, the
-// item, thresholds, issue history) goes through wh_department_code (migration
-// 044), so a threshold typed as a department's name, or a balance written
-// before the remap, still matches the department's code.
+// Pools are matched exactly as a write would draw them: balances by their
+// stored department, and the item's department, threshold departments and
+// issue history through wh_department_key (migration 044) — as stored before
+// the switch to HR codes, mapped onto the HR code after it, the same rule
+// itemDefaultDepartment and resolveSourceDepartment apply. So the pool low
+// stock measures is always the stock an issue for that department could
+// take.
 //
 // The pools checked for an item, each measured on what it can draw (its own
 // free stock plus General, as an issue for it would draw):
@@ -342,26 +363,26 @@ const lowStockDepartmentWindow = "90 days"
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH per_bin AS (
-			SELECT b.item_id, wh_department_code(b.department) AS department, b.bin_id,
+			SELECT b.item_id, b.department, b.bin_id,
 			       SUM(b.qty) AS on_hand,
 			       SUM(GREATEST(b.qty - b.reserved, 0)) AS free
 			FROM wh_stock_balances b
 			WHERE b.status = 'available'
-			GROUP BY b.item_id, wh_department_code(b.department), b.bin_id
+			GROUP BY b.item_id, b.department, b.bin_id
 		),
 		thr AS (
-			SELECT i.id AS item_id, wh_department_code(t.dept) AS department,
+			SELECT i.id AS item_id, wh_department_key(t.dept) AS department,
 			       MAX(t.min_qty) AS min_qty, MAX(t.reorder_qty) AS reorder_qty
 			FROM wh_stock_thresholds t
 			JOIN wh_items i ON LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name))
 			WHERE LOWER(TRIM(t.status)) = 'active'
 			  AND i.status = 'active'
-			  AND wh_department_code(t.dept) <> ''
-			  AND wh_department_code(t.dept) <> wh_department_code(i.department)
-			GROUP BY i.id, wh_department_code(t.dept)
+			  AND wh_department_key(t.dept) <> ''
+			  AND wh_department_key(t.dept) <> wh_department_key(i.department)
+			GROUP BY i.id, wh_department_key(t.dept)
 		),
 		targets AS (
-			SELECT i.id AS item_id, wh_department_code(i.department) AS department, i.min_qty AS min_qty,
+			SELECT i.id AS item_id, wh_department_key(i.department) AS department, i.min_qty AS min_qty,
 			       NULLIF(i.max_qty, 0) AS max_qty, 0::numeric AS reorder_qty
 			FROM wh_items i
 			WHERE i.min_qty > 0
@@ -388,15 +409,15 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		)
 		SELECT i.id, i.sku, i.name, i.uom, p.qty, p.min_qty, p.max_qty, p.reorder_qty,
 		       COALESCE(NULLIF(p.department, ''), (
-		           SELECT wh_department_code(iss.department)
+		           SELECT wh_department_key(iss.department)
 		           FROM wh_issue_lines l
 		           JOIN wh_issues iss ON iss.id = l.issue_id
 		           WHERE l.item_id = i.id
 		             AND iss.status = 'posted'
 		             AND iss.posted_at >= NOW() - $1::interval
 		             AND COALESCE(TRIM(iss.department), '') <> ''
-		           GROUP BY wh_department_code(iss.department)
-		           ORDER BY SUM(l.qty) DESC, wh_department_code(iss.department)
+		           GROUP BY wh_department_key(iss.department)
+		           ORDER BY SUM(l.qty) DESC, wh_department_key(iss.department)
 		           LIMIT 1
 		       ), '') AS department,
 		       p.department AS stock_department,

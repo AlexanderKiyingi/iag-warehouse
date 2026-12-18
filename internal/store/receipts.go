@@ -110,7 +110,7 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 			unitCost = line.UnitCost / conv.Factor
 		}
 		lotKey, _ := normalizeKeys(line.LotKey, "")
-		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
+		dept, err := lineTargetDepartment(ctx, tx, line.ItemID, line.Department)
 		if err != nil {
 			return receipt, err
 		}

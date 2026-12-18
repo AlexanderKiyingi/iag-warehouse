@@ -48,7 +48,11 @@ func (s *Store) CreatePickList(ctx context.Context, in CreatePickListInput) (mod
 		return pl, err
 	}
 
-	for _, line := range in.Lines {
+	for i, line := range in.Lines {
+		// request_line is the line's place in the request (1-based): a line
+		// that needs both its department's stock and General comes back as
+		// two pick lines, and this is how the caller matches them up.
+		requestLine := i + 1
 		bin, _, err := s.GetBinByCode(ctx, line.BinCode)
 		if err != nil {
 			return pl, err
@@ -75,11 +79,11 @@ func (s *Store) CreatePickList(ctx context.Context, in CreatePickListInput) (mod
 			}
 			var pline models.PickLine
 			err = tx.QueryRow(ctx, `
-				INSERT INTO wh_pick_lines (pick_list_id, item_id, qty, bin_id, lot_key, department)
-				VALUES ($1, $2, $3, $4, $5, $6)
-				RETURNING id, pick_list_id, item_id, qty, bin_id, lot_key, department, picked_qty`,
-				pl.ID, line.ItemID, d.Qty, bin.ID, lotKey, d.Department,
-			).Scan(&pline.ID, &pline.PickListID, &pline.ItemID, &pline.Qty, &pline.BinID, &pline.LotKey, &pline.Department, &pline.PickedQty)
+				INSERT INTO wh_pick_lines (pick_list_id, item_id, qty, bin_id, lot_key, department, request_line)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				RETURNING id, pick_list_id, item_id, qty, bin_id, lot_key, department, picked_qty, request_line`,
+				pl.ID, line.ItemID, d.Qty, bin.ID, lotKey, d.Department, requestLine,
+			).Scan(&pline.ID, &pline.PickListID, &pline.ItemID, &pline.Qty, &pline.BinID, &pline.LotKey, &pline.Department, &pline.PickedQty, &pline.RequestLine)
 			if err != nil {
 				return pl, err
 			}
@@ -337,12 +341,12 @@ func (s *Store) getPickList(ctx context.Context, id uuid.UUID) (models.PickList,
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT pl.id, pl.pick_list_id, pl.item_id, pl.qty, pl.bin_id, pl.lot_key, pl.picked_qty,
-			pl.picked_set, pl.picked_by, pl.picked_at, pl.short_reason, i.sku, b.code, pl.department
+			pl.picked_set, pl.picked_by, pl.picked_at, pl.short_reason, i.sku, b.code, pl.department, pl.request_line
 		FROM wh_pick_lines pl
 		JOIN wh_items i ON i.id = pl.item_id
 		JOIN wh_bins b ON b.id = pl.bin_id
 		WHERE pl.pick_list_id = $1
-		ORDER BY b.code, i.sku`, id)
+		ORDER BY b.code, i.sku, pl.request_line NULLS LAST, pl.department DESC`, id)
 	if err != nil {
 		return pl, err
 	}
@@ -351,7 +355,7 @@ func (s *Store) getPickList(ctx context.Context, id uuid.UUID) (models.PickList,
 		var line models.PickLine
 		if err := rows.Scan(&line.ID, &line.PickListID, &line.ItemID, &line.Qty, &line.BinID, &line.LotKey,
 			&line.PickedQty, &line.PickedSet, &line.PickedBy, &line.PickedAt, &line.ShortReason,
-			&line.ItemSKU, &line.BinCode, &line.Department); err != nil {
+			&line.ItemSKU, &line.BinCode, &line.Department, &line.RequestLine); err != nil {
 			return pl, err
 		}
 		pl.Lines = append(pl.Lines, line)

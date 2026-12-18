@@ -264,8 +264,9 @@ func (a *API) ItemBalances(c *gin.Context) {
 	ok(c, gin.H{"items": balances})
 }
 
-// LowStock lists (item, department) pairs below their minimum. ?department=
-// keeps one department's rows ("General" for rows with no department).
+// LowStock lists (item, department pool) pairs below their minimum.
+// ?department= keeps one pool's rows, matched on stock_department ("General"
+// for the General pool); absent or empty keeps every pool.
 func (a *API) LowStock(c *gin.Context) {
 	items, err := a.Store.ListLowStock(c.Request.Context())
 	if err != nil {
@@ -275,7 +276,7 @@ func (a *API) LowStock(c *gin.Context) {
 	if dept := a.departmentQuery(c); dept != nil {
 		kept := items[:0]
 		for _, it := range items {
-			if it.Department == *dept {
+			if it.StockDepartment == *dept {
 				kept = append(kept, it)
 			}
 		}
