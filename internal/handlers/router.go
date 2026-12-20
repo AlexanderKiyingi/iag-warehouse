@@ -94,6 +94,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/receipts", appmw.RequirePermission("warehouse.add_receipt"), api.CreateReceipt)
 		v1.POST("/receipts/from-grn", appmw.RequirePermission("warehouse.add_receipt"), api.CreateReceiptFromGRN)
 		v1.POST("/receipts/:id/post", appmw.RequirePermission("warehouse.post_receipt"), api.PostReceipt)
+		v1.GET("/supplier-returns", appmw.RequirePermission("warehouse.view_receipt"), api.ListSupplierReturns)
+		v1.POST("/supplier-returns/:id/resolve", appmw.RequirePermission("warehouse.post_receipt"), api.ResolveSupplierReturn)
 
 		v1.GET("/issues", appmw.RequirePermission("warehouse.view_issue"), api.ListIssues)
 		// What maintenance work orders consumed, with cost (iag-maintenance job costing).

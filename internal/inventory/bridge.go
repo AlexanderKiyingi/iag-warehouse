@@ -124,3 +124,9 @@ func (b *Bridge) EmitMovementPosted(ctx context.Context, tx pgx.Tx, payload Move
 	}
 	return b.bus.PublishTx(ctx, tx, events.TypeMovementPosted, data, payload.MovementID)
 }
+
+// SourceDocProcurementReturn marks the stock-out for goods sent back to a
+// supplier. Finance books that return from procurement.return.posted, so it
+// stands down on this movement. Keep the value in step with finance's
+// ledger.SourceDocProcurementReturn.
+const SourceDocProcurementReturn = "procurement_return"

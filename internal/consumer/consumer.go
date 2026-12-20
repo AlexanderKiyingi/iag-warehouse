@@ -154,6 +154,8 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 	switch eventType {
 	case "procurement.grn.posted":
 		return c.handleGRNPosted(ctx, data)
+	case "procurement.return.posted":
+		return c.handleReturnPosted(ctx, data)
 	case "mes.wetmill.completed", "mes.drying.completed", "mes.drymill.completed":
 		if !c.cfg.AutoMESProductionPost {
 			return nil
@@ -315,6 +317,14 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 	}
 	if len(unmatched) > 0 {
 		c.reportUnmatched(ctx, grnID, poID, r.ID.String(), unmatched)
+	}
+	// A return that got here before this receipt did is applied now.
+	waiting, err := c.store.ApplyWaitingSupplierReturns(ctx, grnID)
+	if err != nil {
+		return err
+	}
+	for _, w := range waiting {
+		c.reportShortReturn(ctx, w)
 	}
 	return nil
 }
