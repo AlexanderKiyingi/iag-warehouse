@@ -225,6 +225,9 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		return nil
 	}
 	linesRaw, ok := data["lines"].([]any)
+	if services, _ := data["services"].([]any); len(linesRaw) == 0 && len(services) > 0 {
+		return nil // work, not goods: nothing arrives at the warehouse
+	}
 	if !ok {
 		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil)
 		return err

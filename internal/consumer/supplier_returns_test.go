@@ -252,3 +252,58 @@ func TestSupplierReturnEventTolerance(t *testing.T) {
 		t.Fatalf("return with no lines: %v", err)
 	}
 }
+
+// Goods bought by the bag are stocked in the base unit. A return of 1 bag takes
+// out the bag's worth, and the return still reads in bags.
+func TestSupplierReturnConvertsThePurchaseUnit(t *testing.T) {
+	for _, posted := range []bool{false, true} {
+		e := newReturnsEnv(t)
+		grn := "GRN-" + uuid.NewString()[:8]
+		if _, err := e.pool.Exec(e.ctx, `INSERT INTO wh_item_uoms (item_id, uom, factor) SELECT id, 'bag', 60 FROM wh_items WHERE sku = $1`, e.sku); err != nil {
+			t.Fatal(err)
+		}
+		bags := func(qty float64) []any {
+			return []any{map[string]any{"sku": e.sku, "qty": qty, "uom": "bag", "bin_code": e.bin}}
+		}
+		if err := e.c.handleGRNPosted(e.ctx, map[string]any{"grn_id": grn, "po_id": "PO-" + grn, "lines": bags(3)}); err != nil {
+			t.Fatal(err)
+		}
+		if posted {
+			e.post(grn)
+		}
+		if err := e.c.dispatch(e.ctx, "procurement.return.posted", map[string]any{"return_id": "R-" + grn, "grn_id": grn, "lines": bags(1)}); err != nil {
+			t.Fatal(err)
+		}
+		left := e.draftQty(grn)
+		if posted {
+			left = e.onHand()
+		}
+		if r := e.status("R-" + grn); left != 120 || r.Status != store.ReturnApplied || r.Lines[0].QtyRemoved != 1 {
+			t.Fatalf("posted=%v: %v left, want 120; return %+v", posted, left, r)
+		}
+		var entered float64
+		if err := e.pool.QueryRow(e.ctx, `SELECT entered_qty FROM wh_receipt_lines l JOIN wh_receipts r ON r.id = l.receipt_id WHERE r.grn_id = $1`, grn).Scan(&entered); err != nil {
+			t.Fatal(err)
+		}
+		if !posted && entered != 2 {
+			t.Fatalf("draft should list 2 bags, got %v", entered)
+		}
+	}
+}
+
+// A receipt that holds only services has nothing to put away.
+func TestServiceOnlyReceiptMakesNoWarehouseReceipt(t *testing.T) {
+	e := newReturnsEnv(t)
+	grn := "GRN-" + uuid.NewString()[:8]
+	if err := e.c.handleGRNPosted(e.ctx, map[string]any{"grn_id": grn, "po_id": "PO", "lines": []any{},
+		"services": []any{map[string]any{"description": "Survey"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := e.pool.QueryRow(e.ctx, `SELECT count(*) FROM wh_receipts WHERE grn_id = $1`, grn).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d receipts made for a service", n)
+	}
+}

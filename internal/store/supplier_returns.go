@@ -177,7 +177,7 @@ func (s *Store) applyReturnTx(ctx context.Context, tx pgx.Tx, returnID uuid.UUID
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.item_id, l.qty_requested, i.sku
+		SELECT l.id, l.item_id, l.qty_requested, l.uom, i.sku
 		FROM wh_supplier_return_lines l LEFT JOIN wh_items i ON i.id = l.item_id
 		WHERE l.return_id = $1 ORDER BY l.id`, returnID)
 	if err != nil {
@@ -187,13 +187,14 @@ func (s *Store) applyReturnTx(ctx context.Context, tx pgx.Tx, returnID uuid.UUID
 		id     uuid.UUID
 		itemID *uuid.UUID
 		qty    float64
+		uom    string
 		sku    string
 	}
 	var wants []want
 	for rows.Next() {
 		var w want
 		var sku *string
-		if err := rows.Scan(&w.id, &w.itemID, &w.qty, &sku); err != nil {
+		if err := rows.Scan(&w.id, &w.itemID, &w.qty, &w.uom, &sku); err != nil {
 			rows.Close()
 			return err
 		}
@@ -209,20 +210,38 @@ func (s *Store) applyReturnTx(ctx context.Context, tx pgx.Tx, returnID uuid.UUID
 
 	anyShort := false
 	for _, w := range wants {
-		removed, note := 0.0, ""
+		// The return speaks in the purchase unit, as the receipt did: 1 "bag" is
+		// 60 kg of stock. Stock moves in the base unit; the return keeps its own.
+		removed, note, factor := 0.0, "", 1.0
+		want := w.qty
+		badUnit := false
+		if w.itemID != nil {
+			conv, cerr := s.convertToBase(ctx, tx, *w.itemID, w.qty, w.uom)
+			switch {
+			case errors.Is(cerr, ErrInvalidArgument):
+				badUnit = true
+			case cerr != nil:
+				return cerr
+			default:
+				want, factor = conv.BaseQty, conv.Factor
+			}
+		}
 		if w.itemID == nil {
 			note = "the warehouse has no item with this SKU"
+		} else if badUnit {
+			note = fmt.Sprintf("the item has no unit called %q", w.uom)
 		} else if receiptStatus == models.ReceiptDraft {
-			removed, err = s.cutDraftReceiptTx(ctx, tx, receiptID, *w.itemID, w.qty)
-			if removed < w.qty {
+			removed, err = s.cutDraftReceiptTx(ctx, tx, receiptID, *w.itemID, want)
+			if removed < want {
 				note = "the receipt does not list this much"
 			}
 		} else {
-			removed, note, err = s.takeBackPostedTx(ctx, tx, receiptID, returnID, *w.itemID, w.sku, w.qty)
+			removed, note, err = s.takeBackPostedTx(ctx, tx, receiptID, returnID, *w.itemID, w.sku, want)
 		}
 		if err != nil {
 			return err
 		}
+		removed /= factor
 		short := w.qty - removed
 		if short < 0.0005 {
 			short = 0
@@ -277,7 +296,7 @@ func (s *Store) cutDraftReceiptTx(ctx context.Context, tx pgx.Tx, receiptID, ite
 			if _, err := tx.Exec(ctx, `DELETE FROM wh_receipt_lines WHERE id = $1`, l.id); err != nil {
 				return 0, err
 			}
-		} else if _, err := tx.Exec(ctx, `UPDATE wh_receipt_lines SET qty = qty - $2, entered_qty = GREATEST(entered_qty - $2, 0) WHERE id = $1`, l.id, cut); err != nil {
+		} else if _, err := tx.Exec(ctx, `UPDATE wh_receipt_lines SET qty = qty - $2, entered_qty = GREATEST(entered_qty - $2 / uom_factor, 0) WHERE id = $1`, l.id, cut); err != nil {
 			return 0, err
 		}
 		left -= cut
