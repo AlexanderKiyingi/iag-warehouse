@@ -43,7 +43,11 @@ func TestResolveUnit(t *testing.T) {
 		{name: "wrong family, none listed, strict", item: uom.Item{Base: "kg"}, qty: 2, unit: "L", purpose: uom.Issue, strict: true, wantErr: true},
 		{name: "wrong family, listed units: refused", item: bagItem(), qty: 2, unit: "L", purpose: uom.Issue, wantErr: true},
 		{name: "pack without size, none listed, lenient", item: uom.Item{Base: "kg"}, qty: 2, unit: "bag", purpose: uom.Issue, wantBase: 2, wantUnit: "bag", lenient: true},
-		{name: "too many decimals always refused", item: uom.Item{Base: "pcs"}, qty: 2.5, unit: "pcs", purpose: uom.Issue, wantErr: true},
+		{name: "too many decimals, base pcs, lenient", item: uom.Item{Base: "pcs"}, qty: 2.5, unit: "pcs", purpose: uom.Issue, wantBase: 2.5, wantUnit: "pc", lenient: true},
+		{name: "too many decimals, base pcs, strict", item: uom.Item{Base: "pcs"}, qty: 2.5, unit: "pcs", purpose: uom.Issue, strict: true, wantErr: true},
+		{name: "too many decimals, base ea no unit, lenient", item: uom.Item{Base: "ea"}, qty: 2.5, unit: "", purpose: uom.Issue, wantBase: 2.5, wantUnit: "pc", lenient: true, deflt: false},
+		{name: "0.5 bag, lenient", item: bagItem(), qty: 0.5, unit: "bag", purpose: uom.Purchase, wantBase: 30, wantUnit: "bag", lenient: true},
+		{name: "0.5 bag, strict", item: bagItem(), qty: 0.5, unit: "bag", purpose: uom.Purchase, strict: true, wantErr: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

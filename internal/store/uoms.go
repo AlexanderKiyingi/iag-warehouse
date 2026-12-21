@@ -248,6 +248,22 @@ func resolveUnit(cat *uom.Catalogue, it uom.Item, qty float64, unit string, purp
 		if !errors.As(err, &ue) {
 			return resolved{}, err
 		}
+		// Too many decimals for the unit (2.5 pc, 0.5 bag) was accepted before
+		// units had decimal rules. Not strict: take the line, warn, and convert at
+		// the factor the unit resolves to with a whole-number quantity.
+		if !strict && errors.Is(err, uom.ErrTooManyDecimals) {
+			if one, oerr := cat.Resolve(it, 1, unit, purpose); oerr == nil {
+				slog.Warn("quantity has more decimal places than the unit allows; accepted (set UOM_STRICT=true to refuse)",
+					"unit", one.EnteredUnit, "qty", qty, "base_unit", it.Base)
+				return resolved{
+					UOMConversion: UOMConversion{
+						EnteredQty: qty, EnteredUOM: one.EnteredUnit, Factor: one.Factor,
+						BaseQty: uom.Round(qty*one.Factor, 3), BaseUOM: it.Base,
+					},
+					lenient: err.Error(),
+				}, nil
+			}
+		}
 		fallback := !strict && len(it.Units) == 0 &&
 			(errors.Is(err, uom.ErrUnknownUnit) || errors.Is(err, uom.ErrIncompatibleUnit) || errors.Is(err, uom.ErrPackSizeMissing))
 		if !fallback {
