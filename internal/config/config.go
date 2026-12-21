@@ -77,6 +77,11 @@ type Config struct {
 	// one-time import runs, so the items finance creates from warehouse's
 	// list are linked as they arrive.
 	ItemsFollowFinance bool
+
+	// UOMStrict refuses a unit label an item does not define. Off (default),
+	// an item with no listed units still accepts any label at 1:1, with a
+	// warning in the log. UOM_STRICT=true.
+	UOMStrict bool
 	// ItemsCreatedInFinance closes warehouse's own item editing once finance
 	// is the only place items are made: POST /items is refused, and PATCH
 	// /items/:id refuses sku, name, uom, material_class and category;
@@ -176,6 +181,7 @@ func Load() (*Config, error) {
 		// Default on: only an explicit "false" disables Kafka auto production posts.
 		AutoMESProductionPost: !strings.EqualFold(os.Getenv("AUTO_MES_PRODUCTION_POST"), "false"),
 		// Both default off: only a literal "true" turns them on.
+		UOMStrict:             strings.EqualFold(strings.TrimSpace(os.Getenv("UOM_STRICT")), "true"),
 		ItemsFollowFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_FOLLOW_FINANCE")), "true"),
 		ItemsCreatedInFinance: strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_CREATED_IN_FINANCE")), "true"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),

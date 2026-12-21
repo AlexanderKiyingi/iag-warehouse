@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -32,6 +33,10 @@ type Store struct {
 	itemLifecycle bool
 	// depts caches HR department names (migration 044) for responses and events.
 	depts *deptNameCache
+	// uomStrict refuses a unit label an item does not define; off keeps the
+	// legacy 1:1 fallback for items with no listed units (UOM_STRICT).
+	uomStrict bool
+	uomCat    *uom.Catalogue
 }
 
 func New(pool *pgxpool.Pool) *Store {

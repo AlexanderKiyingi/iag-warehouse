@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"os"
 	"strings"
 	"testing"
@@ -185,7 +186,7 @@ func TestUOMUnknownUnitRejectedOnlyOnceDeclared(t *testing.T) {
 	s, ctx := testPool(t)
 	f := newFixture(t, s, ctx)
 
-	conv, err := s.ConvertToBase(ctx, f.item.ID, 7, "crate")
+	conv, err := s.ConvertToBase(ctx, f.item.ID, 7, "crate", uom.AnyPurpose)
 	if err != nil {
 		t.Fatalf("undeclared item should accept any unit: %v", err)
 	}
@@ -196,7 +197,7 @@ func TestUOMUnknownUnitRejectedOnlyOnceDeclared(t *testing.T) {
 	if _, err := s.UpsertItemUOM(ctx, f.item.ID, ItemUOMInput{UOM: "bag", Factor: 60}); err != nil {
 		t.Fatalf("define bag: %v", err)
 	}
-	if _, err := s.ConvertToBase(ctx, f.item.ID, 7, "crate"); err == nil {
+	if _, err := s.ConvertToBase(ctx, f.item.ID, 7, "crate", uom.AnyPurpose); err == nil {
 		t.Error("expected an unknown unit to be rejected once alternates are declared")
 	}
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -26,16 +27,38 @@ import (
 
 // --- stock thresholds (alerts) ---------------------------------------------
 
-const thresholdCols = `id, item, dept, current_qty, min_qty, reorder_qty, alert_method, status, created_at, updated_at`
+// A threshold names its item by code (wh_stock_thresholds.item_code, migration
+// 051). The item text stays for display and for rows not yet matched; when the
+// code is known the list shows the item's CURRENT name.
+const thresholdCols = `t.id, COALESCE(i.name, t.item), COALESCE(t.item_code, ''), t.dept, t.current_qty, t.min_qty, t.reorder_qty, t.alert_method, t.status, t.deactivated_at, COALESCE(t.deactivated_by, ''), t.created_at, t.updated_at`
+const thresholdFrom = ` FROM wh_stock_thresholds t LEFT JOIN wh_items i ON t.item_code IS NOT NULL AND lower(i.sku) = lower(t.item_code)`
 
 func scanThreshold(row pgx.Row) (models.StockThreshold, error) {
 	var t models.StockThreshold
-	err := row.Scan(&t.ID, &t.Item, &t.Dept, &t.CurrentQty, &t.MinQty, &t.ReorderQty, &t.AlertMethod, &t.Status, &t.CreatedAt, &t.UpdatedAt)
+	err := row.Scan(&t.ID, &t.Item, &t.ItemCode, &t.Dept, &t.CurrentQty, &t.MinQty, &t.ReorderQty, &t.AlertMethod, &t.Status, &t.DeactivatedAt, &t.DeactivatedBy, &t.CreatedAt, &t.UpdatedAt)
 	return t, err
 }
 
-func (s *Store) ListThresholds(ctx context.Context) ([]models.StockThreshold, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+thresholdCols+` FROM wh_stock_thresholds ORDER BY item`)
+func (s *Store) getThreshold(ctx context.Context, id uuid.UUID) (models.StockThreshold, error) {
+	out, err := scanThreshold(s.pool.QueryRow(ctx, `SELECT `+thresholdCols+thresholdFrom+` WHERE t.id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.StockThreshold{}, ErrNotFound
+	}
+	return out, err
+}
+
+// thresholdInactive is the SQL test for a deactivated threshold; low stock
+// uses the same status reading (it only counts 'active').
+const thresholdInactive = `lower(btrim(t.status)) = 'inactive'`
+
+// ListThresholds returns active thresholds; includeInactive adds the
+// deactivated ones (shown with status Inactive and who/when).
+func (s *Store) ListThresholds(ctx context.Context, includeInactive bool) ([]models.StockThreshold, error) {
+	where := ` WHERE NOT (` + thresholdInactive + `)`
+	if includeInactive {
+		where = ``
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+thresholdCols+thresholdFrom+where+` ORDER BY COALESCE(i.name, t.item)`)
 	if err != nil {
 		return nil, err
 	}
@@ -59,57 +82,118 @@ func (s *Store) CreateThreshold(ctx context.Context, t models.StockThreshold) (m
 		return models.StockThreshold{}, err
 	}
 	t.Dept = dept
-	return scanThreshold(s.pool.QueryRow(ctx, `
-		INSERT INTO wh_stock_thresholds (item, dept, current_qty, min_qty, reorder_qty, alert_method, status)
-		VALUES ($1, $2, $3, $4, $5, COALESCE(NULLIF($6, ''), 'System'), COALESCE(NULLIF($7, ''), 'Active'))
-		RETURNING `+thresholdCols, t.Item, t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status))
+	code, name, err := resolveItemRef(ctx, s.pool, t.ItemCode, t.Item)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	var id uuid.UUID
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO wh_stock_thresholds (item, item_code, dept, current_qty, min_qty, reorder_qty, alert_method, status)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($7, ''), 'System'), COALESCE(NULLIF($8, ''), 'Active'))
+		RETURNING id`, name, nullIfEmpty(code), t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status).Scan(&id)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	return s.getThreshold(ctx, id)
 }
 
-func (s *Store) UpdateThreshold(ctx context.Context, id uuid.UUID, t models.StockThreshold) (models.StockThreshold, error) {
+func (s *Store) UpdateThreshold(ctx context.Context, id uuid.UUID, t models.StockThreshold, by string) (models.StockThreshold, error) {
+	var curItem, curCode, curDept string
+	err := s.pool.QueryRow(ctx, `SELECT item, COALESCE(item_code, ''), dept FROM wh_stock_thresholds WHERE id = $1`, id).Scan(&curItem, &curCode, &curDept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.StockThreshold{}, ErrNotFound
+	}
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
 	// An empty dept leaves the stored one (partial update); a value is
 	// resolved to its HR code unless it is unchanged.
 	if strings.TrimSpace(t.Dept) != "" {
-		var current string
-		err := s.pool.QueryRow(ctx, `SELECT dept FROM wh_stock_thresholds WHERE id = $1`, id).Scan(&current)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return models.StockThreshold{}, ErrNotFound
-		}
-		if err != nil {
-			return models.StockThreshold{}, err
-		}
-		dept, err := resolveChangedDepartment(ctx, s.pool, current, t.Dept)
+		dept, err := resolveChangedDepartment(ctx, s.pool, curDept, t.Dept)
 		if err != nil {
 			return models.StockThreshold{}, err
 		}
 		t.Dept = dept
 	}
-	out, err := scanThreshold(s.pool.QueryRow(ctx, `
-		UPDATE wh_stock_thresholds SET item=COALESCE(NULLIF($2, ''), item), dept=COALESCE(NULLIF($3, ''), dept),
+	code, name, err := resolveItemRefUpdate(ctx, s.pool, curItem, curCode, t.ItemCode, t.Item)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE wh_stock_thresholds SET item=COALESCE(NULLIF($2, ''), item), item_code=$9, dept=COALESCE(NULLIF($3, ''), dept),
 			current_qty=$4, min_qty=$5, reorder_qty=$6,
-			alert_method=COALESCE(NULLIF($7, ''), alert_method), status=COALESCE(NULLIF($8, ''), status), updated_at=NOW()
-		WHERE id=$1 RETURNING `+thresholdCols, id, t.Item, t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status))
-	if errors.Is(err, pgx.ErrNoRows) {
+			alert_method=COALESCE(NULLIF($7, ''), alert_method), status=COALESCE(NULLIF($8, ''), status),
+			-- who/when follow the status: stamped when it becomes Inactive (kept if it already was), cleared otherwise
+			deactivated_at = CASE WHEN lower(btrim(COALESCE(NULLIF($8, ''), status))) = 'inactive' THEN COALESCE(deactivated_at, NOW()) END,
+			deactivated_by = CASE WHEN lower(btrim(COALESCE(NULLIF($8, ''), status))) = 'inactive' THEN COALESCE(NULLIF(deactivated_by, ''), $10) ELSE '' END,
+			updated_at=NOW()
+		WHERE id=$1`, id, name, t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status, nullIfEmpty(code), by)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	if tag.RowsAffected() == 0 {
 		return models.StockThreshold{}, ErrNotFound
 	}
-	return out, err
+	return s.getThreshold(ctx, id)
 }
 
-func (s *Store) DeleteThreshold(ctx context.Context, id uuid.UUID) error {
-	return s.deleteByID(ctx, `DELETE FROM wh_stock_thresholds WHERE id=$1`, id)
+// DeactivateThreshold is what DELETE /stock-thresholds/:id does: the row stays,
+// with status Inactive and who/when. Already inactive is a no-op (the first
+// deactivation's who/when is kept). Low stock ignores it; base-unit changes
+// still rescale it, so reactivating gives the right numbers.
+func (s *Store) DeactivateThreshold(ctx context.Context, id uuid.UUID, by string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE wh_stock_thresholds SET status='Inactive', deactivated_at=COALESCE(deactivated_at, NOW()),
+			deactivated_by=COALESCE(NULLIF(deactivated_by, ''), $2), updated_at=NOW()
+		WHERE id=$1 AND lower(btrim(status)) <> 'inactive'`, id, by)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var one int
+		if err := s.pool.QueryRow(ctx, `SELECT 1 FROM wh_stock_thresholds WHERE id=$1`, id).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReactivateThreshold sets an Inactive threshold back to Active and clears
+// who/when. Already active is a no-op.
+func (s *Store) ReactivateThreshold(ctx context.Context, id uuid.UUID) (models.StockThreshold, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE wh_stock_thresholds SET status='Active', deactivated_at=NULL, deactivated_by='', updated_at=NOW()
+		WHERE id=$1 AND lower(btrim(status)) = 'inactive'`, id)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
+	_ = tag
+	return s.getThreshold(ctx, id)
 }
 
 // --- stock returns ----------------------------------------------------------
 
-const returnCols = `id, item, sku, qty, returned_by, condition, linked_ref, action, status, notes, return_date, fleet_claim_ref, created_at, updated_at`
+const returnCols = `r.id, COALESCE(i.name, r.item), COALESCE(r.item_code, ''), r.sku, r.qty, r.returned_by, r.condition, r.linked_ref, r.action, r.status, r.notes, r.return_date, r.fleet_claim_ref, r.cancel_reason, r.cancelled_at, r.cancelled_by, r.created_at, r.updated_at`
+const returnFrom = ` FROM wh_returns r LEFT JOIN wh_items i ON r.item_code IS NOT NULL AND lower(i.sku) = lower(r.item_code)`
 
 func scanReturn(row pgx.Row) (models.StockReturn, error) {
 	var r models.StockReturn
-	err := row.Scan(&r.ID, &r.Item, &r.SKU, &r.Qty, &r.ReturnedBy, &r.Condition, &r.LinkedRef, &r.Action, &r.Status, &r.Notes, &r.ReturnDate, &r.FleetClaimRef, &r.CreatedAt, &r.UpdatedAt)
+	err := row.Scan(&r.ID, &r.Item, &r.ItemCode, &r.SKU, &r.Qty, &r.ReturnedBy, &r.Condition, &r.LinkedRef, &r.Action, &r.Status, &r.Notes, &r.ReturnDate, &r.FleetClaimRef, &r.CancelReason, &r.CancelledAt, &r.CancelledBy, &r.CreatedAt, &r.UpdatedAt)
 	return r, err
 }
 
+func (s *Store) getReturn(ctx context.Context, id uuid.UUID) (models.StockReturn, error) {
+	out, err := scanReturn(s.pool.QueryRow(ctx, `SELECT `+returnCols+returnFrom+` WHERE r.id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.StockReturn{}, ErrNotFound
+	}
+	return out, err
+}
+
 func (s *Store) ListReturns(ctx context.Context) ([]models.StockReturn, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+returnCols+` FROM wh_returns ORDER BY created_at DESC`)
+	rows, err := s.pool.Query(ctx, `SELECT `+returnCols+returnFrom+` ORDER BY r.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -125,30 +209,131 @@ func (s *Store) ListReturns(ctx context.Context) ([]models.StockReturn, error) {
 	return out, rows.Err()
 }
 
+// returnCodeInput is the code a caller named for a return: item_code, else the
+// older sku field (which has always carried the item code).
+func returnCodeInput(r models.StockReturn) string {
+	if strings.TrimSpace(r.ItemCode) != "" {
+		return r.ItemCode
+	}
+	return r.SKU
+}
+
 func (s *Store) CreateReturn(ctx context.Context, r models.StockReturn) (models.StockReturn, error) {
-	return scanReturn(s.pool.QueryRow(ctx, `
-		INSERT INTO wh_returns (item, sku, qty, returned_by, condition, linked_ref, action, status, notes, return_date, fleet_claim_ref)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(NULLIF($8, ''), 'Pending'), $9, $10, COALESCE($11, ''))
-		RETURNING `+returnCols, r.Item, r.SKU, r.Qty, r.ReturnedBy, r.Condition, r.LinkedRef, r.Action, r.Status, r.Notes, r.ReturnDate, r.FleetClaimRef))
+	code, name, err := resolveItemRef(ctx, s.pool, returnCodeInput(r), r.Item)
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	sku := r.SKU
+	if code != "" {
+		sku = code
+	}
+	var id uuid.UUID
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO wh_returns (item, item_code, sku, qty, returned_by, condition, linked_ref, action, status, notes, return_date, fleet_claim_ref)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE(NULLIF($9, ''), 'Pending'), $10, $11, COALESCE($12, ''))
+		RETURNING id`, name, nullIfEmpty(code), sku, r.Qty, r.ReturnedBy, r.Condition, r.LinkedRef, r.Action, r.Status, r.Notes, r.ReturnDate, r.FleetClaimRef).Scan(&id)
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	return s.getReturn(ctx, id)
 }
 
 func (s *Store) UpdateReturn(ctx context.Context, id uuid.UUID, r models.StockReturn) (models.StockReturn, error) {
-	out, err := scanReturn(s.pool.QueryRow(ctx, `
-		UPDATE wh_returns SET item=COALESCE(NULLIF($2, ''), item), sku=COALESCE(NULLIF($3, ''), sku), qty=$4,
+	var curItem, curCode, curStatus string
+	err := s.pool.QueryRow(ctx, `SELECT item, COALESCE(item_code, ''), status FROM wh_returns WHERE id = $1`, id).Scan(&curItem, &curCode, &curStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.StockReturn{}, ErrNotFound
+	}
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	// A cancelled return is closed; and cancelling goes through Cancel so the
+	// reason, who and when are always recorded.
+	if returnIsCancelled(curStatus) {
+		return models.StockReturn{}, fmt.Errorf("%w: this return is cancelled and can no longer be edited", ErrConflict)
+	}
+	if returnIsCancelled(r.Status) {
+		return models.StockReturn{}, fmt.Errorf("%w: cancel a return with POST /returns/{id}/cancel and a reason", ErrConflict)
+	}
+	code, name, err := resolveItemRefUpdate(ctx, s.pool, curItem, curCode, returnCodeInput(r), r.Item)
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	sku := r.SKU
+	if code != "" {
+		sku = code
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE wh_returns SET item=COALESCE(NULLIF($2, ''), item), item_code=$13, sku=COALESCE(NULLIF($3, ''), sku), qty=$4,
 			returned_by=COALESCE(NULLIF($5, ''), returned_by), condition=COALESCE(NULLIF($6, ''), condition),
 			linked_ref=COALESCE(NULLIF($7, ''), linked_ref), action=COALESCE(NULLIF($8, ''), action),
 			status=COALESCE(NULLIF($9, ''), status), notes=COALESCE(NULLIF($10, ''), notes),
 			return_date=COALESCE(NULLIF($11, ''), return_date),
 			fleet_claim_ref=COALESCE(NULLIF($12, ''), fleet_claim_ref), updated_at=NOW()
-		WHERE id=$1 RETURNING `+returnCols, id, r.Item, r.SKU, r.Qty, r.ReturnedBy, r.Condition, r.LinkedRef, r.Action, r.Status, r.Notes, r.ReturnDate, r.FleetClaimRef))
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE id=$1`, id, name, sku, r.Qty, r.ReturnedBy, r.Condition, r.LinkedRef, r.Action, r.Status, r.Notes, r.ReturnDate, r.FleetClaimRef, nullIfEmpty(code))
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	if tag.RowsAffected() == 0 {
 		return models.StockReturn{}, ErrNotFound
 	}
-	return out, err
+	return s.getReturn(ctx, id)
 }
 
+func returnIsCancelled(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "cancelled")
+}
+
+// A return here is a record of goods handed back; no stock movement is posted
+// for one (nothing links wh_returns to wh_movements), so cancelling needs no
+// reversal. It is still a document: it is cancelled with a reason, and only a
+// return nobody has acted on may be deleted outright.
+//
+// CancelReturn sets status Cancelled with the reason, who and when. A reason
+// is required; an already cancelled return is a conflict.
+func (s *Store) CancelReturn(ctx context.Context, id uuid.UUID, reason, by string) (models.StockReturn, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return models.StockReturn{}, fmt.Errorf("%w: a reason is required to cancel a return", ErrInvalidArgument)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE wh_returns SET status='Cancelled', cancel_reason=$2, cancelled_at=NOW(), cancelled_by=$3, updated_at=NOW()
+		WHERE id=$1 AND lower(btrim(status)) <> 'cancelled'`, id, reason, by)
+	if err != nil {
+		return models.StockReturn{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		var one int
+		if err := s.pool.QueryRow(ctx, `SELECT 1 FROM wh_returns WHERE id=$1`, id).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+			return models.StockReturn{}, ErrNotFound
+		} else if err != nil {
+			return models.StockReturn{}, err
+		}
+		return models.StockReturn{}, fmt.Errorf("%w: this return is already cancelled", ErrConflict)
+	}
+	return s.getReturn(ctx, id)
+}
+
+// DeleteReturn removes a return only when nothing has happened to it: status
+// still Pending and no fleet claim attached. Otherwise it is a conflict that
+// tells the caller to cancel instead. (No return moves stock in this service;
+// "never moved stock" is therefore always true, and Pending is the extra guard
+// that it was never processed.)
 func (s *Store) DeleteReturn(ctx context.Context, id uuid.UUID) error {
-	return s.deleteByID(ctx, `DELETE FROM wh_returns WHERE id=$1`, id)
+	tag, err := s.pool.Exec(ctx, `DELETE FROM wh_returns WHERE id=$1 AND lower(btrim(status)) = 'pending' AND btrim(fleet_claim_ref) = ''`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var one int
+		if err := s.pool.QueryRow(ctx, `SELECT 1 FROM wh_returns WHERE id=$1`, id).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: this return has been processed and cannot be deleted; cancel it with a reason instead (POST /v1/returns/%s/cancel)", ErrConflict, id)
+	}
+	return nil
 }
 
 // --- warranties -------------------------------------------------------------

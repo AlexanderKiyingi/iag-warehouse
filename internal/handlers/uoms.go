@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"iag-warehouse/backend/internal/finitems"
 	"iag-warehouse/backend/internal/store"
 )
 
@@ -25,7 +27,20 @@ func (a *API) ListItemUOMs(c *gin.Context) {
 	ok(c, gin.H{"items": items})
 }
 
+// unitsOwnedByFinance answers 409 and reports true while warehouse follows
+// finance's item master, which now owns each item's units.
+func (a *API) unitsOwnedByFinance(c *gin.Context) bool {
+	if a.Cfg != nil && a.Cfg.ItemsFollowFinance {
+		c.JSON(http.StatusConflict, gin.H{"error": finitems.UnitsFollowFinance})
+		return true
+	}
+	return false
+}
+
 func (a *API) UpsertItemUOM(c *gin.Context) {
+	if a.unitsOwnedByFinance(c) {
+		return
+	}
 	itemID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		badRequest(c, "invalid item id")
@@ -55,6 +70,9 @@ func (a *API) UpsertItemUOM(c *gin.Context) {
 }
 
 func (a *API) DeleteItemUOM(c *gin.Context) {
+	if a.unitsOwnedByFinance(c) {
+		return
+	}
 	id, okID := parsePathID(c)
 	if !okID {
 		return
@@ -83,7 +101,7 @@ func (a *API) ConvertUOM(c *gin.Context) {
 		badRequest(c, "invalid JSON")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(c.Request.Context(), itemID, body.Qty, body.UOM)
+	conv, err := a.Store.ConvertToBase(c.Request.Context(), itemID, body.Qty, body.UOM, uom.AnyPurpose)
 	if err != nil {
 		storeErr(c, err)
 		return

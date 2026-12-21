@@ -22,13 +22,15 @@ func (a *API) CreateTransfer(c *gin.Context) {
 		// ReceivedBy: who signed for it at the far end (migration 035).
 		ReceivedBy string `json:"received_by"`
 		Lines      []struct {
-			ItemID      string  `json:"item_id"`
-			ItemSKU     string  `json:"item_sku"`
-			Qty         float64 `json:"qty"`
-			FromBinCode string  `json:"from_bin_code"`
-			ToBinCode   string  `json:"to_bin_code"`
-			LotKey      string  `json:"lot_key"`
-			SerialKey   string  `json:"serial_key"`
+			ItemID  string  `json:"item_id"`
+			ItemSKU string  `json:"item_sku"`
+			Qty     float64 `json:"qty"`
+			// UOM is the unit qty is in (empty = the item's base unit).
+			UOM         string `json:"uom"`
+			FromBinCode string `json:"from_bin_code"`
+			ToBinCode   string `json:"to_bin_code"`
+			LotKey      string `json:"lot_key"`
+			SerialKey   string `json:"serial_key"`
 			// Department is whose stock moves (empty = the item's department,
 			// "General" = stock with no department); only that department's
 			// stock is taken. ToDepartment, when set, is whose it becomes in
@@ -61,7 +63,7 @@ func (a *API) CreateTransfer(c *gin.Context) {
 			return
 		}
 		lines = append(lines, store.TransferLineInput{
-			ItemID: itemID, Qty: l.Qty, FromBinCode: fromBin, ToBinCode: toBin,
+			ItemID: itemID, Qty: l.Qty, UOM: l.UOM, FromBinCode: fromBin, ToBinCode: toBin,
 			LotKey: l.LotKey, SerialKey: l.SerialKey,
 			Department: departmentBody(l.Department), ToDepartment: departmentBody(l.ToDepartment),
 		})
@@ -113,8 +115,10 @@ func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 		// qty_delta are that department's quantity only.
 		Department string   `json:"department"`
 		QtyAfter   *float64 `json:"qty_after"`
-		QtyDelta   *float64 `json:"qty_delta"`
-		Reason     string   `json:"reason"`
+		// UOM is the unit qty_after / qty_delta are typed in (empty = base unit).
+		UOM      string   `json:"uom"`
+		QtyDelta *float64 `json:"qty_delta"`
+		Reason   string   `json:"reason"`
 		// Write-off provenance (migration 034). A free-text reason moves the
 		// stock; these are what make the movement reviewable afterwards — what
 		// kind of loss it was, who wears it, and what it was worth.
@@ -173,8 +177,8 @@ func (a *API) adjustmentHandler(c *gin.Context, cycle bool) {
 	}
 	in := store.AdjustmentInput{
 		ItemID: itemID, BinCode: binCode, LotKey: body.LotKey, SerialKey: body.SerialKey,
-		Department: departmentBody(body.Department),
-		QtyDelta:   body.QtyDelta, Reason: strPtr(body.Reason), ActorID: actorID,
+		Department: departmentBody(body.Department), UOM: strings.TrimSpace(body.UOM),
+		QtyDelta: body.QtyDelta, Reason: strPtr(body.Reason), ActorID: actorID,
 		ReasonCode:       body.ReasonCode,
 		ExpenseAccount:   strings.TrimSpace(body.ExpenseAccount),
 		EvidenceNotes:    strings.TrimSpace(body.EvidenceNotes),

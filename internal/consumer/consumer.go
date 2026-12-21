@@ -176,6 +176,12 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleDispatchCreated(ctx, data)
 	case hrdept.EventCreated, hrdept.EventUpdated, hrdept.EventDeactivated, hrdept.EventReactivated:
 		return c.handleDepartment(ctx, eventType, data)
+	case finitems.EventBaseUnitChanged:
+		// Before the generic item events: this one rescales, it is not a plain update.
+		if !c.cfg.ItemsFollowFinance {
+			return nil
+		}
+		return c.handleBaseUnitChanged(ctx, data)
 	case finitems.EventCreated, finitems.EventUpdated, finitems.EventStatusChanged:
 		if !c.cfg.ItemsFollowFinance {
 			return nil
@@ -215,6 +221,21 @@ func (c *Consumer) handleFinanceItem(ctx context.Context, eventType string, data
 	if outcome != store.FinanceItemUnchanged {
 		log.Printf("warehouse consumer: finance item %s %s", fi.Code, outcome)
 	}
+	return nil
+}
+
+// handleBaseUnitChanged rescales one item for finance's base unit change. The
+// change_id makes a replay a no-op; an incomplete event goes to the DLQ.
+func (c *Consumer) handleBaseUnitChanged(ctx context.Context, data map[string]any) error {
+	ch, err := finitems.ChangeFromMap(data)
+	if err != nil {
+		return platformevents.Permanent(fmt.Errorf("%s: %w", finitems.EventBaseUnitChanged, err))
+	}
+	outcome, err := c.store.ApplyBaseUnitChange(ctx, ch)
+	if err != nil {
+		return err
+	}
+	log.Printf("warehouse consumer: finance item %s base unit change %s: %s", ch.Item.Code, ch.ChangeID, outcome)
 	return nil
 }
 
@@ -393,11 +414,13 @@ func (c *Consumer) handleMESCompleted(ctx context.Context, eventType string, dat
 		return nil
 	}
 	lotKey, _ := strField(data, "lot_key")
+	unit, _ := strField(data, "uom")
 	_, err = c.store.ProductionOutput(ctx, store.ProductionOutputInput{
 		BatchBusinessID: batchID,
 		SKU:             sku,
 		ItemID:          itemID,
 		Qty:             qty,
+		UOM:             unit,
 		BinCode:         binCode,
 		LotKey:          lotKey,
 		QCHold:          true,
@@ -482,8 +505,9 @@ func (c *Consumer) handleMESBackflush(ctx context.Context, _ string, data map[st
 			continue
 		}
 		lotKey, _ := strField(m, "lot_key")
+		unit, _ := strField(m, "uom")
 		lines = append(lines, store.ProductionConsumeLine{
-			ItemID: itemID, Qty: qty, BinCode: binCode, LotKey: lotKey,
+			ItemID: itemID, Qty: qty, UOM: unit, BinCode: binCode, LotKey: lotKey,
 		})
 	}
 	if len(lines) == 0 {

@@ -78,3 +78,25 @@ func TestFinanceOwnedAndTracking(t *testing.T) {
 		t.Fatal("tracking defaults")
 	}
 }
+
+func TestFromMapUnits(t *testing.T) {
+	base := map[string]any{"id": "f1", "code": "A"}
+	if it, _ := FromMap(base); it.Units != nil {
+		t.Fatalf("an event with no units key must leave Units nil: %+v", it.Units)
+	}
+	base["units"] = []any{}
+	if it, _ := FromMap(base); it.Units == nil || len(it.Units) != 0 {
+		t.Fatalf("an empty list is finance saying none: %+v", it.Units)
+	}
+	base["units"] = []any{
+		map[string]any{"code": "bag", "factor": 60.0, "purposes": []any{"purchase", "Issue", "bogus"}, "defaults": []any{"purchase"}},
+		map[string]any{"code": " ", "factor": 1.0},
+		map[string]any{"code": "sack", "factor": 50.0, "purposes": []any{}},
+	}
+	it, _ := FromMap(base)
+	if len(it.Units) != 2 || it.Units[0].Code != "bag" || it.Units[0].Factor != 60 ||
+		len(it.Units[0].Purposes) != 2 || it.Units[0].Purposes[1] != "issue" || it.Units[0].Defaults[0] != "purchase" ||
+		len(it.Units[1].Purposes) != 0 {
+		t.Fatalf("%+v", it.Units)
+	}
+}

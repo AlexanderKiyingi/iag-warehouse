@@ -12,19 +12,25 @@ import (
 type StockThreshold struct {
 	ID          uuid.UUID `json:"id"`
 	Item        string    `json:"item"`
+	ItemCode    string    `json:"item_code"` // wh_items.sku; set from the name when that is unique
 	Dept        string    `json:"dept"`
 	CurrentQty  float64   `json:"current_qty"`
 	MinQty      float64   `json:"min_qty"`
 	ReorderQty  float64   `json:"reorder_qty"`
 	AlertMethod string    `json:"alert_method"`
 	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// Set when the threshold is made Inactive (DELETE, or status set by hand);
+	// cleared on reactivation.
+	DeactivatedAt *time.Time `json:"deactivated_at"`
+	DeactivatedBy string     `json:"deactivated_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 type StockReturn struct {
 	ID            uuid.UUID `json:"id"`
 	Item          string    `json:"item"`
+	ItemCode      string    `json:"item_code"` // wh_items.sku; set from sku or a unique name
 	SKU           string    `json:"sku"`
 	Qty           float64   `json:"qty"`
 	ReturnedBy    string    `json:"returned_by"`
@@ -35,8 +41,12 @@ type StockReturn struct {
 	Notes         string    `json:"notes"`
 	ReturnDate    string    `json:"return_date"`
 	FleetClaimRef string    `json:"fleet_claim_ref"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	// Set by POST /returns/:id/cancel (status becomes Cancelled).
+	CancelReason string     `json:"cancel_reason"`
+	CancelledAt  *time.Time `json:"cancelled_at"`
+	CancelledBy  string     `json:"cancelled_by"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type GatePass struct {

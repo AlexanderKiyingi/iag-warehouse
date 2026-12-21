@@ -71,6 +71,7 @@ func main() {
 	st.SetEventBus(bus)
 	st.SetCosting(cfg.InventoryCostingEnabled, cfg.BaseCurrency)
 	st.SetItemLifecycle(cfg.ItemLifecycleEnforced)
+	st.SetUOMStrict(cfg.UOMStrict)
 	defer bus.Close()
 
 	if bus.Enabled() {

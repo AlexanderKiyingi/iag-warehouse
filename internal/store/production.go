@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
 
 	"iag-warehouse/backend/internal/events"
@@ -12,8 +13,11 @@ import (
 )
 
 type ProductionConsumeLine struct {
-	ItemID  uuid.UUID
-	Qty     float64
+	ItemID uuid.UUID
+	Qty    float64
+	// UOM is the unit Qty is in; blank means the item's base unit (a warning
+	// is logged, as the caller should say).
+	UOM     string
 	BinCode string
 	LotKey  string
 	// Department is whose stock is consumed (nil = the item's department;
@@ -53,6 +57,11 @@ func (s *Store) ProductionConsume(ctx context.Context, in ProductionConsumeInput
 	}
 
 	for _, line := range in.Lines {
+		conv, err := s.productionBaseQty(ctx, tx, line.ItemID, line.Qty, line.UOM, "consume", in.BatchBusinessID)
+		if err != nil {
+			return nil, err
+		}
+		line.Qty = conv.BaseQty
 		dept, err := lineDepartment(ctx, tx, line.ItemID, line.Department)
 		if err != nil {
 			return nil, err
@@ -107,10 +116,12 @@ func (s *Store) ProductionConsume(ctx context.Context, in ProductionConsumeInput
 			}
 		}
 		eventLines = append(eventLines, map[string]any{
-			"item_id":    line.ItemID.String(),
-			"qty":        line.Qty,
-			"bin":        binCode,
-			"department": dept,
+			"item_id":     line.ItemID.String(),
+			"qty":         line.Qty,
+			"entered_qty": conv.EnteredQty,
+			"entered_uom": conv.EnteredUOM,
+			"bin":         binCode,
+			"department":  dept,
 		})
 	}
 
@@ -142,12 +153,14 @@ type ProductionOutputInput struct {
 	SKU             string
 	ItemID          uuid.UUID
 	Qty             float64
-	BinCode         string
-	LotKey          string
-	QCHold          bool
-	FacilityCode    string
-	PlantCode       string
-	ActorID         *uuid.UUID
+	// UOM is the unit Qty is in; blank means the item's base unit.
+	UOM          string
+	BinCode      string
+	LotKey       string
+	QCHold       bool
+	FacilityCode string
+	PlantCode    string
+	ActorID      *uuid.UUID
 	// Department is whose stock the output becomes (nil = the item's
 	// department; pointer to "" = General).
 	Department *string
@@ -159,6 +172,12 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+
+	conv, err := s.productionBaseQty(ctx, tx, in.ItemID, in.Qty, in.UOM, "output", in.BatchBusinessID)
+	if err != nil {
+		return nil, err
+	}
+	in.Qty = conv.BaseQty
 
 	binCode := strings.TrimSpace(in.BinCode)
 	if binCode == "" {
@@ -241,6 +260,8 @@ func (s *Store) ProductionOutput(ctx context.Context, in ProductionOutputInput) 
 			"batch_business_id": in.BatchBusinessID,
 			"sku":               in.SKU,
 			"qty":               in.Qty,
+			"entered_qty":       conv.EnteredQty,
+			"entered_uom":       conv.EnteredUOM,
 			"bin_code":          binCode,
 			"lot_key":           lotKey,
 			"qc_hold":           in.QCHold,
@@ -336,4 +357,20 @@ func (s *Store) PlaceQCHoldByBatch(ctx context.Context, batchBusinessID string) 
 		}
 	}
 	return rows.Err()
+}
+
+// productionBaseQty converts a production line's quantity into the item's base
+// unit. Stock only ever moves in the base unit. A line with no unit is taken to
+// be in the base unit, as before, and logged so the caller can be taught to
+// send one.
+func (s *Store) productionBaseQty(ctx context.Context, q querierRows, itemID uuid.UUID, qty float64, unit, what, batch string) (UOMConversion, error) {
+	conv, err := s.convertToBase(ctx, q, itemID, qty, unit, uom.Production)
+	if err != nil {
+		return conv, err
+	}
+	if conv.Defaulted {
+		slog.Warn("production "+what+" line has no uom; taken as the item's base unit",
+			"item_id", itemID, "batch", batch, "qty", qty, "base_unit", conv.BaseUOM)
+	}
+	return conv, nil
 }

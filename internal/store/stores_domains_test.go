@@ -41,18 +41,61 @@ func TestStoresDomainsCRUD(t *testing.T) {
 		if err != nil || c.ID == uuid.Nil {
 			t.Fatalf("create: %v id=%v", err, c.ID)
 		}
-		if _, err := s.ListThresholds(ctx); err != nil {
+		if _, err := s.ListThresholds(ctx, false); err != nil {
 			t.Fatalf("list: %v", err)
 		}
 		c.MinQty = 9
-		u, err := s.UpdateThreshold(ctx, c.ID, c)
+		u, err := s.UpdateThreshold(ctx, c.ID, c, "tester")
 		if err != nil || u.MinQty != 9 {
 			t.Fatalf("update: %v min=%v", err, u.MinQty)
 		}
-		if err := s.DeleteThreshold(ctx, c.ID); err != nil {
-			t.Fatalf("delete: %v", err)
+		if err := s.DeactivateThreshold(ctx, c.ID, "tester"); err != nil {
+			t.Fatalf("deactivate: %v", err)
 		}
-		if err := s.DeleteThreshold(ctx, c.ID); !errors.Is(err, ErrNotFound) {
+		// kept, hidden from the default list, shown with include_inactive, who/when recorded
+		g, err := s.getThreshold(ctx, c.ID)
+		if err != nil || g.Status != "Inactive" || g.DeactivatedAt == nil || g.DeactivatedBy != "tester" {
+			t.Fatalf("after deactivate: %v %+v", err, g)
+		}
+		first := *g.DeactivatedAt
+		if err := s.DeactivateThreshold(ctx, c.ID, "someone else"); err != nil {
+			t.Fatalf("repeat deactivate: %v", err)
+		}
+		g, _ = s.getThreshold(ctx, c.ID)
+		if g.DeactivatedBy != "tester" || !g.DeactivatedAt.Equal(first) {
+			t.Fatalf("repeat deactivate changed who/when: %+v", g)
+		}
+		has := func(include bool) bool {
+			l, err := s.ListThresholds(ctx, include)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range l {
+				if x.ID == c.ID {
+					return true
+				}
+			}
+			return false
+		}
+		if has(false) || !has(true) {
+			t.Fatalf("list visibility wrong: default=%v include=%v", has(false), has(true))
+		}
+		r, err := s.ReactivateThreshold(ctx, c.ID)
+		if err != nil || r.Status != "Active" || r.DeactivatedAt != nil || r.DeactivatedBy != "" || !has(false) {
+			t.Fatalf("reactivate: %v %+v", err, r)
+		}
+		// setting the status by hand stamps and clears the same way
+		g.Status = "Inactive"
+		if u, err := s.UpdateThreshold(ctx, c.ID, models.StockThreshold{Status: "Inactive", MinQty: 9}, "editor"); err != nil || u.DeactivatedBy != "editor" || u.DeactivatedAt == nil {
+			t.Fatalf("patch inactive: %v %+v", err, u)
+		}
+		if u, err := s.UpdateThreshold(ctx, c.ID, models.StockThreshold{Status: "Active", MinQty: 9}, "editor"); err != nil || u.DeactivatedAt != nil || u.DeactivatedBy != "" {
+			t.Fatalf("patch active: %v %+v", err, u)
+		}
+		if err := s.DeactivateThreshold(ctx, uuid.New(), "x"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+		if _, err := s.ReactivateThreshold(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}
 	})
@@ -70,8 +113,46 @@ func TestStoresDomainsCRUD(t *testing.T) {
 		if _, err := s.ListReturns(ctx); err != nil {
 			t.Fatalf("list: %v", err)
 		}
+		// Pending and untouched: a real delete is allowed
 		if err := s.DeleteReturn(ctx, c.ID); err != nil {
 			t.Fatalf("delete: %v", err)
+		}
+		if err := s.DeleteReturn(ctx, c.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+
+		// A processed return cannot be deleted; it is cancelled with a reason.
+		p, _ := s.CreateReturn(ctx, models.StockReturn{Item: "Processed Item", Qty: 1})
+		p.Status = "Received"
+		if _, err := s.UpdateReturn(ctx, p.ID, p); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteReturn(ctx, p.ID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete of processed return: want ErrConflict, got %v", err)
+		}
+		if _, err := s.CancelReturn(ctx, p.ID, "  ", "tester"); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("cancel without reason: want ErrInvalidArgument, got %v", err)
+		}
+		cx, err := s.CancelReturn(ctx, p.ID, "entered twice", "tester")
+		if err != nil || cx.Status != "Cancelled" || cx.CancelReason != "entered twice" || cx.CancelledBy != "tester" || cx.CancelledAt == nil {
+			t.Fatalf("cancel: %v %+v", err, cx)
+		}
+		if _, err := s.CancelReturn(ctx, p.ID, "again", "tester"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("second cancel: want ErrConflict, got %v", err)
+		}
+		if _, err := s.UpdateReturn(ctx, p.ID, models.StockReturn{Notes: "x"}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("edit of cancelled: want ErrConflict, got %v", err)
+		}
+		if err := s.DeleteReturn(ctx, p.ID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete of cancelled: want ErrConflict, got %v", err)
+		}
+		if _, err := s.CancelReturn(ctx, uuid.New(), "x", "t"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("want ErrNotFound, got %v", err)
+		}
+		// a fleet claim attached also blocks delete
+		f, _ := s.CreateReturn(ctx, models.StockReturn{Item: "Claimed Item", Qty: 1, FleetClaimRef: "FC-1"})
+		if err := s.DeleteReturn(ctx, f.ID); !errors.Is(err, ErrConflict) {
+			t.Fatalf("delete with fleet claim: want ErrConflict, got %v", err)
 		}
 	})
 

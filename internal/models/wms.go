@@ -61,8 +61,13 @@ type ItemUOM struct {
 	Factor            float64   `json:"factor"`
 	IsPurchaseDefault bool      `json:"is_purchase_default"`
 	IsSalesDefault    bool      `json:"is_sales_default"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	// Issue and production defaults, and the purposes the unit may be used for
+	// (none = all). Set from Finance's item units.
+	IsIssueDefault      bool      `json:"is_issue_default"`
+	IsProductionDefault bool      `json:"is_production_default"`
+	Purposes            []string  `json:"purposes"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // PutawayRule matches inbound stock to a target bin. Every match criterion is

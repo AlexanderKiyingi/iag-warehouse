@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 	"strings"
 
@@ -190,7 +191,7 @@ func (a *API) ResolvePutaway(c *gin.Context) {
 		badRequest(c, "item_id or item_sku is required")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM)
+	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM, uom.Purchase)
 	if err != nil {
 		storeErr(c, err)
 		return

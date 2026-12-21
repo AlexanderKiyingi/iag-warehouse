@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"strings"
 	"time"
 
@@ -216,7 +217,7 @@ func (s *Store) applyReturnTx(ctx context.Context, tx pgx.Tx, returnID uuid.UUID
 		want := w.qty
 		badUnit := false
 		if w.itemID != nil {
-			conv, cerr := s.convertToBase(ctx, tx, *w.itemID, w.qty, w.uom)
+			conv, cerr := s.convertToBase(ctx, tx, *w.itemID, w.qty, w.uom, uom.Purchase)
 			switch {
 			case errors.Is(cerr, ErrInvalidArgument):
 				badUnit = true
