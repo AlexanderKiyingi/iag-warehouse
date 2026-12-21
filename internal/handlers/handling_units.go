@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -93,7 +94,7 @@ func (a *API) huContentHandler(c *gin.Context, load bool) {
 		badRequest(c, "item_id or item_sku is required")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(c.Request.Context(), itemID, body.Qty, body.UOM)
+	conv, err := a.Store.ConvertToBase(c.Request.Context(), itemID, body.Qty, body.UOM, uom.Issue)
 	if err != nil {
 		storeErr(c, err)
 		return

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -99,7 +100,7 @@ func (a *API) RecordCount(c *gin.Context) {
 			storeErr(c, err)
 			return
 		}
-		conv, cerr := a.Store.ConvertToBase(c.Request.Context(), line.ItemID, body.CountedQty, body.UOM)
+		conv, cerr := a.Store.ConvertToBase(c.Request.Context(), line.ItemID, body.CountedQty, body.UOM, uom.Issue)
 		if cerr != nil {
 			storeErr(c, cerr)
 			return

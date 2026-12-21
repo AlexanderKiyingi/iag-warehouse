@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"strings"
 
 	"github.com/google/uuid"
@@ -101,7 +102,7 @@ func (s *Store) CreateIssue(ctx context.Context, in CreateIssueInput) (models.Is
 		// Interpret the line's unit before anything else looks at the quantity:
 		// bin selection has to search for the base-unit amount, not for "3" when
 		// the operator meant three pallets.
-		conv, err := s.convertToBase(ctx, tx, line.ItemID, line.Qty, line.UOM)
+		conv, err := s.convertToBase(ctx, tx, line.ItemID, line.Qty, line.UOM, uom.Issue)
 		if err != nil {
 			return issue, err
 		}

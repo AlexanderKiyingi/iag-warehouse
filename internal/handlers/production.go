@@ -19,6 +19,7 @@ func (a *API) ProductionConsume(c *gin.Context) {
 		Lines           []struct {
 			ItemID  string  `json:"item_id"`
 			Qty     float64 `json:"qty"`
+			UOM     string  `json:"uom"`
 			BinCode string  `json:"bin_code"`
 			LotKey  string  `json:"lot_key"`
 			// Department is whose stock is consumed (empty = the item's
@@ -38,7 +39,7 @@ func (a *API) ProductionConsume(c *gin.Context) {
 			return
 		}
 		lines = append(lines, store.ProductionConsumeLine{
-			ItemID: itemID, Qty: l.Qty, BinCode: l.BinCode, LotKey: l.LotKey,
+			ItemID: itemID, Qty: l.Qty, UOM: l.UOM, BinCode: l.BinCode, LotKey: l.LotKey,
 			Department: departmentBody(l.Department),
 		})
 	}
@@ -71,6 +72,7 @@ func (a *API) ProductionOutput(c *gin.Context) {
 		SKU             string  `json:"sku"`
 		ItemID          string  `json:"item_id"`
 		Qty             float64 `json:"qty"`
+		UOM             string  `json:"uom"`
 		BinCode         string  `json:"bin_code"`
 		LotKey          string  `json:"lot_key"`
 		QCHold          bool    `json:"qc_hold"`
@@ -103,6 +105,7 @@ func (a *API) ProductionOutput(c *gin.Context) {
 			SKU:             body.SKU,
 			ItemID:          itemID,
 			Qty:             body.Qty,
+			UOM:             body.UOM,
 			BinCode:         body.BinCode,
 			LotKey:          body.LotKey,
 			QCHold:          body.QCHold,

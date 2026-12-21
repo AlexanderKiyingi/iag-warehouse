@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"strings"
 
 	"github.com/google/uuid"
@@ -92,9 +93,9 @@ func (s *Store) CreateBarcode(ctx context.Context, in BarcodeInput) (models.Barc
 	}
 
 	qtyPerScan := 1.0
-	uom := strings.TrimSpace(in.UOM)
-	if in.EntityType == models.BarcodeItem && uom != "" {
-		conv, err := s.ConvertToBase(ctx, *in.EntityID, 1, uom)
+	unit := strings.TrimSpace(in.UOM)
+	if in.EntityType == models.BarcodeItem && unit != "" {
+		conv, err := s.ConvertToBase(ctx, *in.EntityID, 1, unit, uom.AnyPurpose)
 		if err != nil {
 			return models.Barcode{}, err
 		}
@@ -104,7 +105,7 @@ func (s *Store) CreateBarcode(ctx context.Context, in BarcodeInput) (models.Barc
 	b, err := scanBarcode(s.pool.QueryRow(ctx, `
 		INSERT INTO wh_barcodes (barcode, entity_type, entity_id, lot_key, uom, qty_per_scan, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING `+barcodeCols,
-		code, in.EntityType, in.EntityID, in.LotKey, uom, qtyPerScan, in.CreatedBy))
+		code, in.EntityType, in.EntityID, in.LotKey, unit, qtyPerScan, in.CreatedBy))
 	if err != nil && isUniqueViolation(err) {
 		return models.Barcode{}, ErrConflict
 	}

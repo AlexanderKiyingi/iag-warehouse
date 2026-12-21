@@ -70,6 +70,15 @@ func (s *Store) ApplyFinanceItem(ctx context.Context, fi finitems.Item) (string,
 	if err != nil {
 		return "", err
 	}
+	if fi.Units != nil && outcome != FinanceItemSkipped {
+		changed, err := replaceFinanceUnits(ctx, tx, fi)
+		if err != nil {
+			return "", err
+		}
+		if changed && outcome == FinanceItemUnchanged {
+			outcome = FinanceItemUpdated
+		}
+	}
 	return outcome, tx.Commit(ctx)
 }
 

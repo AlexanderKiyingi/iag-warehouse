@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 	"strings"
 
@@ -132,7 +133,7 @@ func (a *API) CreateReplenTask(c *gin.Context) {
 		badRequest(c, "unknown to_bin_code")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM)
+	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM, uom.Issue)
 	if err != nil {
 		storeErr(c, err)
 		return

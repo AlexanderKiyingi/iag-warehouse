@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 	"strings"
 
@@ -176,7 +177,7 @@ func (a *API) ScanPick(c *gin.Context) {
 
 	pickedQty := body.PickedQty
 	if body.UOM != "" {
-		conv, cerr := a.Store.ConvertToBase(ctx, line.ItemID, body.PickedQty, body.UOM)
+		conv, cerr := a.Store.ConvertToBase(ctx, line.ItemID, body.PickedQty, body.UOM, uom.Issue)
 		if cerr != nil {
 			storeErr(c, cerr)
 			return
@@ -228,7 +229,7 @@ func (a *API) ScanMove(c *gin.Context) {
 		badRequest(c, "item_id or item_sku is required")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM)
+	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM, uom.Issue)
 	if err != nil {
 		storeErr(c, err)
 		return

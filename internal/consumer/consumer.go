@@ -393,11 +393,13 @@ func (c *Consumer) handleMESCompleted(ctx context.Context, eventType string, dat
 		return nil
 	}
 	lotKey, _ := strField(data, "lot_key")
+	unit, _ := strField(data, "uom")
 	_, err = c.store.ProductionOutput(ctx, store.ProductionOutputInput{
 		BatchBusinessID: batchID,
 		SKU:             sku,
 		ItemID:          itemID,
 		Qty:             qty,
+		UOM:             unit,
 		BinCode:         binCode,
 		LotKey:          lotKey,
 		QCHold:          true,
@@ -482,8 +484,9 @@ func (c *Consumer) handleMESBackflush(ctx context.Context, _ string, data map[st
 			continue
 		}
 		lotKey, _ := strField(m, "lot_key")
+		unit, _ := strField(m, "uom")
 		lines = append(lines, store.ProductionConsumeLine{
-			ItemID: itemID, Qty: qty, BinCode: binCode, LotKey: lotKey,
+			ItemID: itemID, Qty: qty, UOM: unit, BinCode: binCode, LotKey: lotKey,
 		})
 	}
 	if len(lines) == 0 {

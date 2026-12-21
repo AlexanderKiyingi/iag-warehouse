@@ -49,6 +49,56 @@ type Item struct {
 	Class    string // "" when finance has not classified it yet
 	Category string // upper case; "" when not set
 	Status   string // draft | active | retired
+	// Units is finance's list of the item's units besides its base unit. nil
+	// means the event had no "units" key (an older finance): leave the item's
+	// local units alone. An empty, non-nil list means finance has none.
+	Units []Unit
+}
+
+// Unit is one unit of an item as finance lists it: how many base units one of
+// it holds, which purposes it may be used for (none = all) and which it is the
+// default for.
+type Unit struct {
+	Code     string
+	Factor   float64
+	Purposes []string
+	Defaults []string
+}
+
+var unitPurposes = map[string]bool{"purchase": true, "sales": true, "issue": true, "production": true}
+
+// unitsFromAny reads the event's "units" array. ok is false when the key is
+// absent or not a list. Entries with no code are dropped; unknown purposes are
+// ignored, so a newer finance cannot break an older warehouse.
+func unitsFromAny(v any) ([]Unit, bool) {
+	list, isList := v.([]any)
+	if !isList {
+		return nil, false
+	}
+	strs := func(x any) []string {
+		var out []string
+		arr, _ := x.([]any)
+		for _, e := range arr {
+			s, _ := e.(string)
+			s = strings.ToLower(strings.TrimSpace(s))
+			if unitPurposes[s] {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	out := []Unit{}
+	for _, e := range list {
+		m, _ := e.(map[string]any)
+		code, _ := m["code"].(string)
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		f, _ := m["factor"].(float64)
+		out = append(out, Unit{Code: code, Factor: f, Purposes: strs(m["purposes"]), Defaults: strs(m["defaults"])})
+	}
+	return out, true
 }
 
 // ErrNoID and ErrNoCode mark an event that cannot be applied.
@@ -71,6 +121,9 @@ func FromMap(m map[string]any) (Item, error) {
 		Class:    strings.ToLower(s("material_class")),
 		Category: strings.ToUpper(s("category_code")),
 		Status:   strings.ToLower(s("status")),
+	}
+	if u, ok := unitsFromAny(m["units"]); ok {
+		it.Units = u
 	}
 	if it.ID == "" {
 		return it, ErrNoID
@@ -152,6 +205,10 @@ func FinanceOwned(sku, name, uom, class, category bool) []string {
 	}
 	return out
 }
+
+// UnitsFollowFinance is the message for a local change to an item's units
+// while warehouse follows finance's item master.
+const UnitsFollowFinance = "Finance owns the units of stock items; change them in Finance."
 
 // StatusChangeAllowed reports whether warehouse may still make a status
 // change once items are created in finance: only the handling holds

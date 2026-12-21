@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"strconv"
 	"strings"
 
@@ -98,7 +99,7 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 	for _, line := range in.Lines {
 		// Interpret the unit first: a line for 5 "bag" is 300kg of stock, and both
 		// the putaway search and the stored quantity have to be the 300.
-		conv, err := s.convertToBase(ctx, tx, line.ItemID, line.Qty, line.UOM)
+		conv, err := s.convertToBase(ctx, tx, line.ItemID, line.Qty, line.UOM, uom.Purchase)
 		if err != nil {
 			return receipt, err
 		}

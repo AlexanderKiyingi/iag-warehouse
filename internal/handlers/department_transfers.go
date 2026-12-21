@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"net/http"
 	"strings"
 
@@ -52,7 +53,7 @@ func (a *API) CreateDepartmentTransfer(c *gin.Context) {
 	}
 	qty := body.Qty
 	if strings.TrimSpace(body.UOM) != "" {
-		conv, cerr := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM)
+		conv, cerr := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM, uom.Issue)
 		if cerr != nil {
 			storeErr(c, cerr)
 			return
