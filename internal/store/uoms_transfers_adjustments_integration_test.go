@@ -253,10 +253,17 @@ func TestBaseUnitChangeRescalesByItemCodeDB(t *testing.T) {
 		Item:     finitems.Item{ID: fid, Code: f.item.SKU, Name: name, UOM: "bag", Status: finitems.StatusActive},
 		ChangeID: uuid.NewString(), OldUOM: "kg", NewUOM: "bag", OldPerNew: 60, QtyFactor: 1.0 / 60,
 	}
+	// An inactive threshold is rescaled too, so reactivating it later is right.
+	if err := s.DeactivateThreshold(ctx, th.ID, "tester"); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := s.ApplyBaseUnitChange(ctx, ch); err != nil || out != BaseUnitApplied {
 		t.Fatalf("apply: %s %v", out, err)
 	}
 	got, _ := s.getThreshold(ctx, th.ID)
+	if got.Status != "Inactive" {
+		t.Fatalf("status after rescale: %q", got.Status)
+	}
 	if !near(got.CurrentQty, 10) || !near(got.MinQty, 2) || !near(got.ReorderQty, 5) {
 		t.Fatalf("code-keyed threshold: %+v", got)
 	}
@@ -275,7 +282,7 @@ func TestBaseUnitChangeRescalesByItemCodeDB(t *testing.T) {
 		t.Fatalf("name after rename: %q", got.Item)
 	}
 	// Updating by a new name with no code re-resolves; PATCH with a code sticks.
-	upd, err := s.UpdateThreshold(ctx, amb.ID, models.StockThreshold{ItemCode: f.item.SKU, CurrentQty: 1})
+	upd, err := s.UpdateThreshold(ctx, amb.ID, models.StockThreshold{ItemCode: f.item.SKU, CurrentQty: 1}, "tester")
 	if err != nil || upd.ItemCode != f.item.SKU {
 		t.Fatalf("patch code: %+v %v", upd, err)
 	}

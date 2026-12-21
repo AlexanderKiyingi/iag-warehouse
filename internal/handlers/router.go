@@ -148,6 +148,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/stock-thresholds", appmw.RequirePermission("warehouse.view_threshold"), api.ListThresholds)
 		v1.POST("/stock-thresholds", appmw.RequirePermission("warehouse.add_threshold"), api.CreateThreshold)
 		v1.PATCH("/stock-thresholds/:id", appmw.RequirePermission("warehouse.change_threshold"), api.UpdateThreshold)
+		v1.POST("/stock-thresholds/:id/reactivate", appmw.RequirePermission("warehouse.change_threshold"), api.ReactivateThreshold)
+		// DELETE deactivates (status Inactive, who/when kept); nothing is removed.
 		v1.DELETE("/stock-thresholds/:id", appmw.RequirePermission("warehouse.change_threshold"), api.DeleteThreshold)
 		// How often low stock is reported to procurement (Inventory → Settings).
 		v1.GET("/settings/low-stock-scan", appmw.RequirePermission("warehouse.view_threshold"), api.GetLowStockScan)
@@ -156,6 +158,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.GET("/returns", appmw.RequirePermission("warehouse.view_return"), api.ListReturns)
 		v1.POST("/returns", appmw.RequirePermission("warehouse.add_return"), api.CreateReturn)
 		v1.PATCH("/returns/:id", appmw.RequirePermission("warehouse.change_return"), api.UpdateReturn)
+		v1.POST("/returns/:id/cancel", appmw.RequirePermission("warehouse.change_return"), api.CancelReturn)
+		// DELETE only removes a Pending return nobody has acted on; else 409 -> cancel.
 		v1.DELETE("/returns/:id", appmw.RequirePermission("warehouse.change_return"), api.DeleteReturn)
 
 		v1.GET("/gate-passes", appmw.RequirePermission("warehouse.view_gatepass"), api.ListGatePasses)
