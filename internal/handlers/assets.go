@@ -54,13 +54,17 @@ func (a *API) CreateAsset(c *gin.Context) {
 	})
 }
 
+// CheckInAsset puts an asset back into a bin. bin_code may be left out: the
+// asset then goes back to the bin it was checked out from.
 func (a *API) CheckInAsset(c *gin.Context) {
 	var body struct {
 		BinCode string `json:"bin_code"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.BinCode == "" {
-		badRequest(c, "bin_code is required")
-		return
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			badRequest(c, "send bin_code, or nothing to return it to the bin it came from")
+			return
+		}
 	}
 	var actorID *uuid.UUID
 	if uid, ok := middleware.UserID(c); ok {
@@ -69,16 +73,20 @@ func (a *API) CheckInAsset(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		asset, err := a.Store.CheckInAsset(c.Request.Context(), c.Param("tag"), body.BinCode, actorID)
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": plainRefusal(messageForStoreErr(err))}
 		}
 		return http.StatusOK, asset
 	})
 }
 
+// CheckOutAsset gives an asset to a department and, optionally, a named
+// custodian. An asset somebody already holds, or one disposed of, is refused
+// in words (409).
 func (a *API) CheckOutAsset(c *gin.Context) {
 	var body struct {
 		ToDepartment string `json:"to_department"`
 		Custodian    string `json:"custodian"`
+		CustodianRef string `json:"custodian_ref"`
 		Notes        string `json:"notes"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.ToDepartment == "" {
@@ -92,10 +100,10 @@ func (a *API) CheckOutAsset(c *gin.Context) {
 	a.withIdempotency(c, func() (int, any) {
 		asset, err := a.Store.CheckOutAsset(c.Request.Context(), store.CheckOutAssetInput{
 			AssetTag: c.Param("tag"), ToDepartment: body.ToDepartment,
-			Custodian: body.Custodian, Notes: body.Notes, ActorID: actorID,
+			Custodian: body.Custodian, CustodianRef: body.CustodianRef, Notes: body.Notes, ActorID: actorID,
 		})
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusOK, asset
 	})
