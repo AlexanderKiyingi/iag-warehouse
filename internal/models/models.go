@@ -343,6 +343,12 @@ type TransferLine struct {
 	ToBinID    uuid.UUID      `json:"to_bin_id"`
 	LotKey     string         `json:"lot_key"`
 	SerialKey  string         `json:"serial_key"`
+	// UOM is the item's base unit (Qty is in it); EnteredQty/EnteredUOM keep
+	// what was typed and UOMFactor what converted it (migration 050).
+	UOM        string  `json:"uom"`
+	EnteredQty float64 `json:"entered_qty"`
+	EnteredUOM string  `json:"entered_uom"`
+	UOMFactor  float64 `json:"uom_factor"`
 	// Department is whose stock leaves the source bin; ToDepartment is whose
 	// it is in the destination bin (the same unless the caller changed it).
 	Department   string         `json:"department"`
@@ -436,6 +442,12 @@ type Adjustment struct {
 	Department string    `json:"department"`
 	QtyBefore float64    `json:"qty_before"`
 	QtyAfter  float64    `json:"qty_after"`
+	// EnteredQty/EnteredUOM/UOMFactor: the figure the operator typed (the
+	// counted quantity or the movement) and its unit, when one was sent
+	// (migration 050). QtyBefore/QtyAfter are always in the base unit.
+	EnteredQty *float64 `json:"entered_qty,omitempty"`
+	EnteredUOM string   `json:"entered_uom,omitempty"`
+	UOMFactor  float64  `json:"uom_factor,omitempty"`
 	Reason    *string    `json:"reason,omitempty"`
 	ActorID   *uuid.UUID `json:"actor_id,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`

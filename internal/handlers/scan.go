@@ -229,11 +229,7 @@ func (a *API) ScanMove(c *gin.Context) {
 		badRequest(c, "item_id or item_sku is required")
 		return
 	}
-	conv, err := a.Store.ConvertToBase(ctx, itemID, body.Qty, body.UOM, uom.Issue)
-	if err != nil {
-		storeErr(c, err)
-		return
-	}
+	// The transfer converts the unit itself and keeps what was scanned.
 	var createdBy *uuid.UUID
 	if uid, okUID := middleware.UserID(c); okUID {
 		createdBy = &uid
@@ -245,7 +241,8 @@ func (a *API) ScanMove(c *gin.Context) {
 			CreatedBy: createdBy,
 			Lines: []store.TransferLineInput{{
 				ItemID:      itemID,
-				Qty:         conv.BaseQty,
+				Qty:         body.Qty,
+				UOM:         body.UOM,
 				FromBinCode: body.FromBinCode,
 				ToBinCode:   body.ToBinCode,
 				LotKey:      body.LotKey,

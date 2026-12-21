@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/alvor-technologies/iag-platform-go/uom"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -12,8 +14,11 @@ import (
 )
 
 type TransferLineInput struct {
-	ItemID      uuid.UUID
-	Qty         float64
+	ItemID uuid.UUID
+	Qty    float64
+	// UOM is the unit Qty is in; empty = the item's base unit. Converted with
+	// purpose uom.Issue, like an issue line.
+	UOM         string
 	FromBinCode string
 	ToBinCode   string
 	LotKey      string
@@ -94,15 +99,21 @@ func (s *Store) CreateTransfer(ctx context.Context, in CreateTransferInput) (mod
 				return tr, err
 			}
 		}
+		conv, err := s.convertToBase(ctx, tx, line.ItemID, line.Qty, line.UOM, uom.Issue)
+		if err != nil {
+			return tr, err
+		}
 		var tl models.TransferLine
 		err = tx.QueryRow(ctx, `
 			INSERT INTO wh_transfer_lines (transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key,
-				department, to_department)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			RETURNING id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department`,
-			tr.ID, line.ItemID, line.Qty, fromBin.ID, toBin.ID, lotKey, serialKey, fromDept, toDept,
+				department, to_department, uom, entered_qty, entered_uom, uom_factor)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			RETURNING id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department,
+				uom, entered_qty, entered_uom, uom_factor`,
+			tr.ID, line.ItemID, conv.BaseQty, fromBin.ID, toBin.ID, lotKey, serialKey, fromDept, toDept,
+			conv.BaseUOM, conv.EnteredQty, conv.EnteredUOM, conv.Factor,
 		).Scan(&tl.ID, &tl.TransferID, &tl.ItemID, &tl.Qty, &tl.FromBinID, &tl.ToBinID, &tl.LotKey, &tl.SerialKey,
-			&tl.Department, &tl.ToDepartment)
+			&tl.Department, &tl.ToDepartment, &tl.UOM, &tl.EnteredQty, &tl.EnteredUOM, &tl.UOMFactor)
 		if err != nil {
 			return tr, err
 		}
@@ -291,7 +302,8 @@ func (s *Store) GetTransfer(ctx context.Context, id uuid.UUID) (models.Transfer,
 		return tr, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department
+		SELECT id, transfer_id, item_id, qty, from_bin_id, to_bin_id, lot_key, serial_key, department, to_department,
+		       uom, entered_qty, entered_uom, uom_factor
 		FROM wh_transfer_lines WHERE transfer_id = $1`, id)
 	if err != nil {
 		return tr, err
@@ -300,7 +312,7 @@ func (s *Store) GetTransfer(ctx context.Context, id uuid.UUID) (models.Transfer,
 	for rows.Next() {
 		var l models.TransferLine
 		if err := rows.Scan(&l.ID, &l.TransferID, &l.ItemID, &l.Qty, &l.FromBinID, &l.ToBinID, &l.LotKey, &l.SerialKey,
-			&l.Department, &l.ToDepartment); err != nil {
+			&l.Department, &l.ToDepartment, &l.UOM, &l.EnteredQty, &l.EnteredUOM, &l.UOMFactor); err != nil {
 			return tr, err
 		}
 		tr.Lines = append(tr.Lines, l)

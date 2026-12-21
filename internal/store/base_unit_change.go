@@ -8,6 +8,8 @@ import (
 	"log"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"iag-warehouse/backend/internal/finitems"
 )
 
@@ -30,6 +32,9 @@ const (
 //     slips and open supplier returns;
 //   - costs per base unit × old_per_new: wh_items.avg_cost and the unit cost of
 //     draft receipt lines; weight_kg (kg per one base unit) the same way;
+//   - the stores-domain records that name the item by TEXT rather than id:
+//     wh_stock_thresholds (current, minimum and reorder quantity) and
+//     wh_returns (qty), see rescaleByName;
 //   - alternate units: finance's list replaces wh_item_uoms; with no list in the
 //     event the local factors are divided by old_per_new.
 //
@@ -99,8 +104,8 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 			{`UPDATE wh_hu_contents SET qty = qty * $2::numeric, updated_at = NOW() WHERE item_id = $1::uuid`, []any{cur.ID, qf}},
 			{`UPDATE wh_replen_levels SET min_qty = min_qty * $2::numeric, max_qty = max_qty * $2::numeric, updated_at = NOW() WHERE item_id = $1::uuid`, []any{cur.ID, qf}},
 			{`UPDATE wh_replen_tasks SET qty = qty * $2::numeric, moved_qty = moved_qty * $2::numeric WHERE item_id = $1::uuid AND status = 'open'`, []any{cur.ID, qf}},
-			{`UPDATE wh_transfer_lines SET qty = qty * $2::numeric WHERE item_id = $1::uuid
-				AND transfer_id IN (SELECT id FROM wh_transfers WHERE status = 'draft')`, []any{cur.ID, qf}},
+			{`UPDATE wh_transfer_lines SET qty = qty * $2::numeric, uom = $3, uom_factor = uom_factor * $2::numeric WHERE item_id = $1::uuid
+				AND transfer_id IN (SELECT id FROM wh_transfers WHERE status = 'draft')`, []any{cur.ID, qf, ch.NewUOM}},
 			{`UPDATE wh_issue_lines SET qty = qty * $2::numeric, uom = $3, uom_factor = uom_factor * $2::numeric WHERE item_id = $1::uuid
 				AND issue_id IN (SELECT id FROM wh_issues WHERE status = 'draft')`, []any{cur.ID, qf, ch.NewUOM}},
 			{`UPDATE wh_receipt_lines SET qty = qty * $2::numeric, unit_cost = unit_cost * $4::numeric, uom = $3,
@@ -125,6 +130,9 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 			if err := exec(st.sql, st.args...); err != nil {
 				return "", fmt.Errorf("base unit change: %w", err)
 			}
+		}
+		if err := rescaleByName(ctx, tx, ch, cur.ID, cur.SKU, qf); err != nil {
+			return "", fmt.Errorf("base unit change: %w", err)
 		}
 		if ch.Item.Units == nil {
 			// No list from finance: local alternates keep their meaning, so
@@ -156,4 +164,51 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 		return "", err
 	}
 	return outcome, tx.Commit(ctx)
+}
+
+// rescaleByName rescales the two stores-domain tables that identify an item by
+// its name text (010_stores_domains.sql: no item id, no unit), so the generic
+// id-keyed steps cannot reach them.
+//
+// Deliberately conservative — a wrong guess rescales someone else's stock:
+//   - a row matches only when its item text equals the item's current name,
+//     case-insensitively and trimmed, exactly (no prefix or fuzzy match);
+//   - if that name belongs to more than one wh_items row the match is
+//     ambiguous: nothing is touched and it is logged;
+//   - a returns row carrying a SKU that is not this item's SKU is skipped.
+//
+// The rows hold no unit, so there is nothing to relabel; the quantities are
+// simply multiplied by qty_factor, inside the caller's transaction.
+func rescaleByName(ctx context.Context, tx pgx.Tx, ch finitems.BaseUnitChange, itemID any, sku string, qf float64) error {
+	var name string
+	if err := tx.QueryRow(ctx, `SELECT name FROM wh_items WHERE id = $1::uuid`, itemID).Scan(&name); err != nil {
+		return err
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return nil
+	}
+	var same int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM wh_items WHERE lower(btrim(name)) = $1`, key).Scan(&same); err != nil {
+		return err
+	}
+	if same > 1 {
+		log.Printf("WARNING base unit change %s: %d warehouse items are named %q; stock thresholds and returns by that name were NOT rescaled", ch.ChangeID, same, name)
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE wh_stock_thresholds SET current_qty = current_qty * $2::numeric,
+		min_qty = min_qty * $2::numeric, reorder_qty = reorder_qty * $2::numeric, updated_at = NOW()
+		WHERE lower(btrim(item)) = $1`, key, qf)
+	if err != nil {
+		return err
+	}
+	rtag, err := tx.Exec(ctx, `UPDATE wh_returns SET qty = qty * $2::numeric, updated_at = NOW()
+		WHERE lower(btrim(item)) = $1 AND (btrim(sku) = '' OR lower(btrim(sku)) = lower(btrim($3)))`, key, qf, sku)
+	if err != nil {
+		return err
+	}
+	if n, m := tag.RowsAffected(), rtag.RowsAffected(); n+m > 0 {
+		log.Printf("base unit change %s: rescaled %d stock threshold(s) and %d return(s) named %q", ch.ChangeID, n, m, name)
+	}
+	return nil
 }
