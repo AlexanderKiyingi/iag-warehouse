@@ -33,3 +33,18 @@ func TestFinanceTopicOnlyWhenFollowing(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// base_unit_changed is ignored when not following finance, and is routed to
+// its own handler (an incomplete one is permanent) rather than the plain
+// item update when following.
+func TestBaseUnitChangedDispatch(t *testing.T) {
+	typ := "finance.stock_item.base_unit_changed"
+	if err := New(Config{}, nil).dispatch(context.Background(), typ, map[string]any{"id": "x", "code": "A"}); err != nil {
+		t.Fatalf("not following: %v", err)
+	}
+	err := New(Config{ItemsFollowFinance: true}, nil).dispatch(context.Background(), typ, map[string]any{"id": "x", "code": "A", "uom": "bag"})
+	var perm *platformevents.PermanentError
+	if !errors.As(err, &perm) {
+		t.Fatalf("want a permanent error for an incomplete change, got %v", err)
+	}
+}

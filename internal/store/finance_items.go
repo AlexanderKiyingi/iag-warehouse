@@ -154,7 +154,14 @@ func updateFromFinance(ctx context.Context, tx pgx.Tx, cur financeRow, fi finite
 	next := cur
 	next.Name = fi.Name
 	if fi.UOM != "" {
-		next.UOM = fi.UOM
+		if cur.UOM != "" && !strings.EqualFold(cur.UOM, fi.UOM) {
+			// Finance locks plain unit changes; a different unit here means a
+			// base_unit_changed event was missed. Relabelling would leave the
+			// balances in the old unit's numbers, so the stored unit stays.
+			log.Printf("WARNING finance item %s: base unit is %q in finance but %q here; kept — a base_unit_changed event was missed", fi.Code, fi.UOM, cur.UOM)
+		} else {
+			next.UOM = fi.UOM
+		}
 	}
 	if fi.Class != "" {
 		next.Class = fi.Class

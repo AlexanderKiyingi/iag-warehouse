@@ -22,6 +22,9 @@ const (
 	EventCreated       = "finance.stock_item.created"
 	EventUpdated       = "finance.stock_item.updated"
 	EventStatusChanged = "finance.stock_item.status_changed"
+	// EventBaseUnitChanged is finance's "change base unit" action. It is NOT
+	// applied like the three above: it rescales quantities (ApplyBaseUnitChange).
+	EventBaseUnitChanged = "finance.stock_item.base_unit_changed"
 )
 
 // IsEvent reports whether eventType is one of finance's item events.
@@ -31,6 +34,53 @@ func IsEvent(eventType string) bool {
 		return true
 	}
 	return false
+}
+
+// BaseUnitChange is a finance.stock_item.base_unit_changed event: the item
+// (with its new base unit and new alternate units) and how to rescale.
+type BaseUnitChange struct {
+	Item      Item
+	ChangeID  string
+	OldUOM    string
+	NewUOM    string
+	OldPerNew float64 // old base units in one new base unit (prices × this)
+	QtyFactor float64 // 1 / OldPerNew (quantities × this)
+	ChangedAt string
+	ChangedBy string
+	Reason    string
+}
+
+// ErrBadChange marks a base_unit_changed event that cannot be applied.
+var ErrBadChange = errors.New("finance base unit change is incomplete")
+
+// ChangeFromMap reads a base_unit_changed event's data. qty_factor is taken
+// from old_per_new when absent; both must be above zero.
+func ChangeFromMap(m map[string]any) (BaseUnitChange, error) {
+	it, err := FromMap(m)
+	if err != nil {
+		return BaseUnitChange{}, err
+	}
+	s := func(k string) string {
+		v, _ := m[k].(string)
+		return strings.TrimSpace(v)
+	}
+	c := BaseUnitChange{Item: it, ChangeID: s("change_id"), OldUOM: s("old_uom"), NewUOM: s("new_uom"),
+		ChangedAt: s("changed_at"), ChangedBy: s("changed_by"), Reason: s("reason")}
+	c.OldPerNew, _ = m["old_per_new"].(float64)
+	c.QtyFactor, _ = m["qty_factor"].(float64)
+	if c.QtyFactor <= 0 && c.OldPerNew > 0 {
+		c.QtyFactor = 1 / c.OldPerNew
+	}
+	if c.OldPerNew <= 0 && c.QtyFactor > 0 {
+		c.OldPerNew = 1 / c.QtyFactor
+	}
+	if c.NewUOM == "" {
+		c.NewUOM = it.UOM
+	}
+	if c.ChangeID == "" || c.OldUOM == "" || c.NewUOM == "" || c.OldPerNew <= 0 || c.QtyFactor <= 0 {
+		return c, ErrBadChange
+	}
+	return c, nil
 }
 
 // Finance's lifecycle statuses.

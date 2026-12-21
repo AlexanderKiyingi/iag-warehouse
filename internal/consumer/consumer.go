@@ -176,6 +176,12 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleDispatchCreated(ctx, data)
 	case hrdept.EventCreated, hrdept.EventUpdated, hrdept.EventDeactivated, hrdept.EventReactivated:
 		return c.handleDepartment(ctx, eventType, data)
+	case finitems.EventBaseUnitChanged:
+		// Before the generic item events: this one rescales, it is not a plain update.
+		if !c.cfg.ItemsFollowFinance {
+			return nil
+		}
+		return c.handleBaseUnitChanged(ctx, data)
 	case finitems.EventCreated, finitems.EventUpdated, finitems.EventStatusChanged:
 		if !c.cfg.ItemsFollowFinance {
 			return nil
@@ -215,6 +221,21 @@ func (c *Consumer) handleFinanceItem(ctx context.Context, eventType string, data
 	if outcome != store.FinanceItemUnchanged {
 		log.Printf("warehouse consumer: finance item %s %s", fi.Code, outcome)
 	}
+	return nil
+}
+
+// handleBaseUnitChanged rescales one item for finance's base unit change. The
+// change_id makes a replay a no-op; an incomplete event goes to the DLQ.
+func (c *Consumer) handleBaseUnitChanged(ctx context.Context, data map[string]any) error {
+	ch, err := finitems.ChangeFromMap(data)
+	if err != nil {
+		return platformevents.Permanent(fmt.Errorf("%s: %w", finitems.EventBaseUnitChanged, err))
+	}
+	outcome, err := c.store.ApplyBaseUnitChange(ctx, ch)
+	if err != nil {
+		return err
+	}
+	log.Printf("warehouse consumer: finance item %s base unit change %s: %s", ch.Item.Code, ch.ChangeID, outcome)
 	return nil
 }
 
