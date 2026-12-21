@@ -124,8 +124,11 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 
 		v1.GET("/assets", appmw.RequirePermission("warehouse.view_asset"), api.ListAssets)
 		v1.POST("/assets", appmw.RequirePermission("warehouse.add_asset"), api.CreateAsset)
-		v1.POST("/assets/:tag/check-in", appmw.RequirePermission("warehouse.checkin_asset"), api.CheckInAsset)
-		v1.POST("/assets/:tag/check-out", appmw.RequirePermission("warehouse.checkout_asset"), api.CheckOutAsset)
+		v1.POST("/assets/:tag/check-in", appmw.RequireServiceOrPermission("warehouse.checkin_asset"), api.CheckInAsset)
+		v1.POST("/assets/:tag/check-out", appmw.RequireServiceOrPermission("warehouse.checkout_asset"), api.CheckOutAsset)
+		// Issuing to a person: HR's "Issue items" (iag-erp staff items).
+		v1.GET("/staff-issue/catalogue", appmw.RequireServiceOrPermission("warehouse.view_asset"), api.StaffCatalogue)
+		v1.POST("/staff-issue", appmw.RequireServiceOrPermission("warehouse.checkout_asset"), api.IssueToStaff)
 		v1.POST("/assets/:tag/dispose", appmw.RequirePermission("warehouse.dispose_asset"), api.DisposeAsset)
 		v1.GET("/asset-disposals", appmw.RequirePermission("warehouse.view_asset"), api.ListDisposals)
 		v1.GET("/asset-disposals/approval-tiers", appmw.RequirePermission("warehouse.view_asset"), api.ListDisposalApprovalTiers)

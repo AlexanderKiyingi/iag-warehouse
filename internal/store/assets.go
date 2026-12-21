@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,23 +76,58 @@ func (s *Store) getAssetByID(ctx context.Context, id uuid.UUID) (models.Asset, e
 	return a, err
 }
 
+// ErrNoReturnBin is a check-in with no bin named for an asset that never
+// left one (checked out before migration 047, or created without a bin).
+var ErrNoReturnBin = fmt.Errorf("%w: name the bin it goes into: this asset has no bin it was checked out from", ErrInvalidArgument)
+
+// CheckInAsset puts an asset back into a bin and clears who held it. An empty
+// binCode sends it back to the bin it was checked out from.
 func (s *Store) CheckInAsset(ctx context.Context, assetTag, binCode string, actorID *uuid.UUID) (models.Asset, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return models.Asset{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	a, err := s.GetAssetByTag(ctx, assetTag)
+	a, err := s.checkInAssetTx(ctx, tx, assetTag, binCode, actorID)
 	if err != nil {
 		return a, err
 	}
-	bin, _, err := s.GetBinByCode(ctx, binCode)
+	if err := tx.Commit(ctx); err != nil {
+		return a, err
+	}
+	return s.GetAssetByTag(ctx, assetTag)
+}
+
+func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode string, actorID *uuid.UUID) (models.Asset, error) {
+	var (
+		a       models.Asset
+		fromBin *uuid.UUID
+	)
+	err := tx.QueryRow(ctx, `SELECT id, item_id, checked_out_from_bin_id FROM wh_assets WHERE asset_tag = $1 FOR UPDATE`, assetTag).
+		Scan(&a.ID, &a.ItemID, &fromBin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, ErrNotFound
+	}
 	if err != nil {
 		return a, err
 	}
+	var binID uuid.UUID
+	if strings.TrimSpace(binCode) != "" {
+		bin, _, err := s.GetBinByCode(ctx, binCode)
+		if err != nil {
+			return a, err
+		}
+		binID = bin.ID
+	} else if fromBin != nil {
+		binID = *fromBin
+	} else {
+		return a, ErrNoReturnBin
+	}
 
-	_, err = tx.Exec(ctx, `UPDATE wh_assets SET current_bin_id = $2, updated_at = NOW() WHERE asset_tag = $1`, assetTag, bin.ID)
+	_, err = tx.Exec(ctx, `
+		UPDATE wh_assets SET current_bin_id = $2, custodian = '', custodian_ref = '', custodian_department = '',
+			checked_out_at = NULL, checked_out_from_bin_id = NULL, updated_at = NOW()
+		WHERE id = $1`, a.ID, binID)
 	if err != nil {
 		return a, err
 	}
@@ -99,30 +136,44 @@ func (s *Store) CheckInAsset(ctx context.Context, assetTag, binCode string, acto
 	_, err = s.insertMovementTx(ctx, tx, movementInput{
 		MovementType: models.MovementAssetCheckin,
 		ItemID:       &a.ItemID,
-		ToBinID:      &bin.ID,
+		ToBinID:      &binID,
 		Qty:          1,
 		RefType:      refType,
 		RefID:        &a.ID,
 		ActorID:      actorID,
 		Attrs:        map[string]any{"asset_tag": assetTag},
 	})
-	if err != nil {
-		return a, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return a, err
-	}
-	return s.GetAssetByTag(ctx, assetTag)
+	return a, err
 }
 
 type CheckOutAssetInput struct {
 	AssetTag     string
 	ToDepartment string
 	Custodian    string
+	// CustodianRef is the holder's employee number when HR issues it.
+	CustodianRef string
 	Notes        string
 	ActorID      *uuid.UUID
 }
+
+// AssetOutError is a check-out of an asset somebody already holds, or one
+// that was disposed of. It reads as a sentence the caller can show.
+type AssetOutError struct {
+	Tag, Holder string
+	Disposed    bool
+}
+
+func (e *AssetOutError) Error() string {
+	if e.Disposed {
+		return fmt.Sprintf("%s has been disposed of", e.Tag)
+	}
+	if e.Holder != "" {
+		return fmt.Sprintf("%s is already out with %s", e.Tag, e.Holder)
+	}
+	return fmt.Sprintf("%s is already checked out", e.Tag)
+}
+
+func (e *AssetOutError) Unwrap() error { return ErrConflict }
 
 func (s *Store) CheckOutAsset(ctx context.Context, in CheckOutAssetInput) (models.Asset, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -130,22 +181,60 @@ func (s *Store) CheckOutAsset(ctx context.Context, in CheckOutAssetInput) (model
 		return models.Asset{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	a, err := s.GetAssetByTag(ctx, in.AssetTag)
+	a, err := s.checkOutAssetTx(ctx, tx, in)
 	if err != nil {
 		return a, err
 	}
-	var fromBinID *uuid.UUID
-	if a.CurrentBinID != nil {
-		fromBinID = a.CurrentBinID
+	if err := tx.Commit(ctx); err != nil {
+		return a, err
 	}
+	return s.GetAssetByTag(ctx, in.AssetTag)
+}
 
-	_, err = tx.Exec(ctx, `UPDATE wh_assets SET current_bin_id = NULL, updated_at = NOW() WHERE asset_tag = $1`, in.AssetTag)
+func (s *Store) checkOutAssetTx(ctx context.Context, tx pgx.Tx, in CheckOutAssetInput) (models.Asset, error) {
+	var (
+		a        models.Asset
+		outSince *time.Time
+		holder   string
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT id, item_id, current_bin_id, disposed_at, checked_out_at, custodian
+		FROM wh_assets WHERE asset_tag = $1 FOR UPDATE`, in.AssetTag).
+		Scan(&a.ID, &a.ItemID, &a.CurrentBinID, &a.DisposedAt, &outSince, &holder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	if err != nil {
+		return a, err
+	}
+	if a.DisposedAt != nil {
+		return a, &AssetOutError{Tag: in.AssetTag, Disposed: true}
+	}
+	if outSince != nil {
+		return a, &AssetOutError{Tag: in.AssetTag, Holder: holder}
+	}
+	fromBinID := a.CurrentBinID
+
+	_, err = tx.Exec(ctx, `
+		UPDATE wh_assets SET current_bin_id = NULL, custodian = $2, custodian_ref = $3, custodian_department = $4,
+			checked_out_at = NOW(), checked_out_from_bin_id = $5, updated_at = NOW()
+		WHERE id = $1`, a.ID, in.Custodian, in.CustodianRef, in.ToDepartment, fromBinID)
 	if err != nil {
 		return a, err
 	}
 
 	refType := refType("asset")
+	attrs := map[string]any{
+		"asset_tag":     in.AssetTag,
+		"to_department": in.ToDepartment,
+		"custodian":     in.Custodian,
+	}
+	if in.CustodianRef != "" {
+		attrs["custodian_ref"] = in.CustodianRef
+	}
+	if strings.TrimSpace(in.Notes) != "" {
+		attrs["notes"] = strings.TrimSpace(in.Notes)
+	}
 	_, err = s.insertMovementTx(ctx, tx, movementInput{
 		MovementType: models.MovementAssetCheckout,
 		ItemID:       &a.ItemID,
@@ -154,11 +243,7 @@ func (s *Store) CheckOutAsset(ctx context.Context, in CheckOutAssetInput) (model
 		RefType:      refType,
 		RefID:        &a.ID,
 		ActorID:      in.ActorID,
-		Attrs: map[string]any{
-			"asset_tag":     in.AssetTag,
-			"to_department": in.ToDepartment,
-			"custodian":     in.Custodian,
-		},
+		Attrs:        attrs,
 	})
 	if err != nil {
 		return a, err
@@ -170,15 +255,14 @@ func (s *Store) CheckOutAsset(ctx context.Context, in CheckOutAssetInput) (model
 			"to_department": in.ToDepartment,
 			"custodian":     in.Custodian,
 		}
+		if in.CustodianRef != "" {
+			data["custodian_ref"] = in.CustodianRef
+		}
 		if err := s.bus.PublishTx(ctx, tx, events.TypeAssetCheckedOut, data, in.AssetTag); err != nil {
 			return a, err
 		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return a, err
-	}
-	return s.GetAssetByTag(ctx, in.AssetTag)
+	return a, nil
 }
 
 type DisposeAssetInput struct {
