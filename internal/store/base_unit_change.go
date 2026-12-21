@@ -68,7 +68,6 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 	rescale := strings.EqualFold(cur.UOM, ch.OldUOM)
 	if !rescale {
 		outcome = BaseUnitNoRescale
-		log.Printf("WARNING base unit change %s: item %s is in %q here, not %q; nothing rescaled", ch.ChangeID, ch.Item.Code, cur.UOM, ch.OldUOM)
 	}
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO wh_base_unit_changes (change_id, item_id, old_uom, new_uom, old_per_new, qty_factor,
@@ -81,6 +80,9 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 	}
 	if tag.RowsAffected() == 0 {
 		return BaseUnitReplayed, nil
+	}
+	if !rescale {
+		log.Printf("WARNING base unit change %s: item %s is in %q here, not %q; nothing rescaled", ch.ChangeID, ch.Item.Code, cur.UOM, ch.OldUOM)
 	}
 
 	qf, pn := ch.QtyFactor, ch.OldPerNew
