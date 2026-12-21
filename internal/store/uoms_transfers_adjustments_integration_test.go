@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"iag-warehouse/backend/internal/finitems"
+	"iag-warehouse/backend/internal/models"
 )
 
 func TestTransferLineConvertsUnitDB(t *testing.T) {
@@ -201,5 +202,81 @@ func TestBaseUnitChangeSkipsAmbiguousNameDB(t *testing.T) {
 	// The item itself still rescaled.
 	if q, _ := binQty(t, s, ctx, f.item.ID, f.bulkBin.Code); !near(q, 10) {
 		t.Fatalf("balance: %v", q)
+	}
+}
+
+// Thresholds and returns are keyed by item code: a code-keyed row is rescaled
+// even when a second item shares the name, and a rename does not lose it.
+func TestBaseUnitChangeRescalesByItemCodeDB(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	f.seed(t, s, ctx, f.bulkBin.Code, 600, 10)
+	fid := uuid.NewString()
+	name := "Code Beans " + f.suffix
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_items SET finance_item_id = $2, name = $3 WHERE id = $1`, f.item.ID, fid, name); err != nil {
+		t.Fatal(err)
+	}
+	// A twin with the same name: name-keyed rescale would refuse; code does not.
+	if _, err := s.CreateItem(ctx, "TWINC-"+f.suffix, name, "raw_material", "bulk", "kg", 0, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	// By code through the API path; the twin's name is sent too.
+	th, err := s.CreateThreshold(ctx, models.StockThreshold{ItemCode: f.item.SKU, CurrentQty: 600, MinQty: 120, ReorderQty: 300})
+	if err != nil || th.ItemCode != f.item.SKU || th.Item != name {
+		t.Fatalf("create by code: %+v %v", th, err)
+	}
+	ret, err := s.CreateReturn(ctx, models.StockReturn{ItemCode: f.item.SKU, Qty: 60})
+	if err != nil || ret.ItemCode != f.item.SKU || ret.SKU != f.item.SKU {
+		t.Fatalf("return by code: %+v %v", ret, err)
+	}
+	// Name only, ambiguous: stored without a code. Unknown code: refused.
+	amb, err := s.CreateThreshold(ctx, models.StockThreshold{Item: name, CurrentQty: 600})
+	if err != nil || amb.ItemCode != "" {
+		t.Fatalf("ambiguous name: %+v %v", amb, err)
+	}
+	if _, err := s.CreateThreshold(ctx, models.StockThreshold{ItemCode: "NO-SUCH-" + f.suffix}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unknown code: %v", err)
+	}
+	// Name only, unique (the twin is renamed away first): resolved to the code.
+	uniq := "Solo Beans " + f.suffix
+	if _, err := s.pool.Exec(ctx, `UPDATE wh_items SET name = $2 WHERE sku = $1`, "TWINC-"+f.suffix, uniq); err != nil {
+		t.Fatal(err)
+	}
+	un, err := s.CreateThreshold(ctx, models.StockThreshold{Item: uniq})
+	if err != nil || un.ItemCode != "TWINC-"+f.suffix {
+		t.Fatalf("unique name: %+v %v", un, err)
+	}
+	// Restore the clash for the rescale.
+	s.pool.Exec(ctx, `UPDATE wh_items SET name = $2 WHERE sku = $1`, "TWINC-"+f.suffix, name)
+
+	ch := finitems.BaseUnitChange{
+		Item:     finitems.Item{ID: fid, Code: f.item.SKU, Name: name, UOM: "bag", Status: finitems.StatusActive},
+		ChangeID: uuid.NewString(), OldUOM: "kg", NewUOM: "bag", OldPerNew: 60, QtyFactor: 1.0 / 60,
+	}
+	if out, err := s.ApplyBaseUnitChange(ctx, ch); err != nil || out != BaseUnitApplied {
+		t.Fatalf("apply: %s %v", out, err)
+	}
+	got, _ := s.getThreshold(ctx, th.ID)
+	if !near(got.CurrentQty, 10) || !near(got.MinQty, 2) || !near(got.ReorderQty, 5) {
+		t.Fatalf("code-keyed threshold: %+v", got)
+	}
+	gr, _ := s.getReturn(ctx, ret.ID)
+	if !near(gr.Qty, 1) {
+		t.Fatalf("code-keyed return: %v", gr.Qty)
+	}
+	ga, _ := s.getThreshold(ctx, amb.ID)
+	if ga.CurrentQty != 600 {
+		t.Fatalf("ambiguous, code-less row was rescaled: %v", ga.CurrentQty)
+	}
+	// A rename keeps the row attached; the list shows the current name.
+	s.pool.Exec(ctx, `UPDATE wh_items SET name = $2 WHERE id = $1`, f.item.ID, "Renamed "+f.suffix)
+	got, _ = s.getThreshold(ctx, th.ID)
+	if got.Item != "Renamed "+f.suffix {
+		t.Fatalf("name after rename: %q", got.Item)
+	}
+	// Updating by a new name with no code re-resolves; PATCH with a code sticks.
+	upd, err := s.UpdateThreshold(ctx, amb.ID, models.StockThreshold{ItemCode: f.item.SKU, CurrentQty: 1})
+	if err != nil || upd.ItemCode != f.item.SKU {
+		t.Fatalf("patch code: %+v %v", upd, err)
 	}
 }

@@ -34,7 +34,7 @@ const (
 //     draft receipt lines; weight_kg (kg per one base unit) the same way;
 //   - the stores-domain records that name the item by TEXT rather than id:
 //     wh_stock_thresholds (current, minimum and reorder quantity) and
-//     wh_returns (qty), see rescaleByName;
+//     wh_returns (qty), see rescaleByName (by item code; by unique name only for rows with no code);
 //   - alternate units: finance's list replaces wh_item_uoms; with no list in the
 //     event the local factors are divided by old_per_new.
 //
@@ -166,15 +166,18 @@ func (s *Store) ApplyBaseUnitChange(ctx context.Context, ch finitems.BaseUnitCha
 	return outcome, tx.Commit(ctx)
 }
 
-// rescaleByName rescales the two stores-domain tables that identify an item by
-// its name text (010_stores_domains.sql: no item id, no unit), so the generic
-// id-keyed steps cannot reach them.
+// rescaleByName rescales the two stores-domain tables, wh_stock_thresholds and
+// wh_returns, which hold no item id and no unit (010_stores_domains.sql), so the
+// generic id-keyed steps cannot reach them.
 //
-// Deliberately conservative — a wrong guess rescales someone else's stock:
-//   - a row matches only when its item text equals the item's current name,
-//     case-insensitively and trimmed, exactly (no prefix or fuzzy match);
-//   - if that name belongs to more than one wh_items row the match is
-//     ambiguous: nothing is touched and it is logged;
+// Rows are matched by item CODE (item_code = the item's sku, migration 051),
+// which is exact: a rename or a second item with the same name changes nothing.
+// Only rows that still have no code fall back to the item's NAME, and then
+// conservatively — a wrong guess rescales someone else's stock:
+//   - the row's item text equals the item's current name, case-insensitively
+//     and trimmed, exactly (no prefix or fuzzy match);
+//   - if that name belongs to more than one wh_items row it is ambiguous:
+//     those rows are untouched and it is logged;
 //   - a returns row carrying a SKU that is not this item's SKU is skipped.
 //
 // The rows hold no unit, so there is nothing to relabel; the quantities are
@@ -184,31 +187,47 @@ func rescaleByName(ctx context.Context, tx pgx.Tx, ch finitems.BaseUnitChange, i
 	if err := tx.QueryRow(ctx, `SELECT name FROM wh_items WHERE id = $1::uuid`, itemID).Scan(&name); err != nil {
 		return err
 	}
+	var byCodeT, byCodeR int64
+	if code := strings.ToLower(strings.TrimSpace(sku)); code != "" {
+		tag, err := tx.Exec(ctx, `UPDATE wh_stock_thresholds SET current_qty = current_qty * $2::numeric,
+			min_qty = min_qty * $2::numeric, reorder_qty = reorder_qty * $2::numeric, updated_at = NOW()
+			WHERE item_code IS NOT NULL AND lower(btrim(item_code)) = $1`, code, qf)
+		if err != nil {
+			return err
+		}
+		rtag, err := tx.Exec(ctx, `UPDATE wh_returns SET qty = qty * $2::numeric, updated_at = NOW()
+			WHERE item_code IS NOT NULL AND lower(btrim(item_code)) = $1`, code, qf)
+		if err != nil {
+			return err
+		}
+		byCodeT, byCodeR = tag.RowsAffected(), rtag.RowsAffected()
+	}
+	var n, m int64
 	key := strings.ToLower(strings.TrimSpace(name))
-	if key == "" {
-		return nil
+	if key != "" {
+		var same int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM wh_items WHERE lower(btrim(name)) = $1`, key).Scan(&same); err != nil {
+			return err
+		}
+		if same > 1 {
+			log.Printf("WARNING base unit change %s: %d warehouse items are named %q; stock thresholds and returns with no item code under that name were NOT rescaled", ch.ChangeID, same, name)
+		} else {
+			tag, err := tx.Exec(ctx, `UPDATE wh_stock_thresholds SET current_qty = current_qty * $2::numeric,
+				min_qty = min_qty * $2::numeric, reorder_qty = reorder_qty * $2::numeric, updated_at = NOW()
+				WHERE item_code IS NULL AND lower(btrim(item)) = $1`, key, qf)
+			if err != nil {
+				return err
+			}
+			rtag, err := tx.Exec(ctx, `UPDATE wh_returns SET qty = qty * $2::numeric, updated_at = NOW()
+				WHERE item_code IS NULL AND lower(btrim(item)) = $1 AND (btrim(sku) = '' OR lower(btrim(sku)) = lower(btrim($3)))`, key, qf, sku)
+			if err != nil {
+				return err
+			}
+			n, m = tag.RowsAffected(), rtag.RowsAffected()
+		}
 	}
-	var same int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM wh_items WHERE lower(btrim(name)) = $1`, key).Scan(&same); err != nil {
-		return err
-	}
-	if same > 1 {
-		log.Printf("WARNING base unit change %s: %d warehouse items are named %q; stock thresholds and returns by that name were NOT rescaled", ch.ChangeID, same, name)
-		return nil
-	}
-	tag, err := tx.Exec(ctx, `UPDATE wh_stock_thresholds SET current_qty = current_qty * $2::numeric,
-		min_qty = min_qty * $2::numeric, reorder_qty = reorder_qty * $2::numeric, updated_at = NOW()
-		WHERE lower(btrim(item)) = $1`, key, qf)
-	if err != nil {
-		return err
-	}
-	rtag, err := tx.Exec(ctx, `UPDATE wh_returns SET qty = qty * $2::numeric, updated_at = NOW()
-		WHERE lower(btrim(item)) = $1 AND (btrim(sku) = '' OR lower(btrim(sku)) = lower(btrim($3)))`, key, qf, sku)
-	if err != nil {
-		return err
-	}
-	if n, m := tag.RowsAffected(), rtag.RowsAffected(); n+m > 0 {
-		log.Printf("base unit change %s: rescaled %d stock threshold(s) and %d return(s) named %q", ch.ChangeID, n, m, name)
+	if byCodeT+byCodeR+n+m > 0 {
+		log.Printf("base unit change %s: rescaled %d+%d stock threshold(s) and %d+%d return(s) for %q (by code + by name)", ch.ChangeID, byCodeT, n, byCodeR, m, name)
 	}
 	return nil
 }

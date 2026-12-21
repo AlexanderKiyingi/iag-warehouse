@@ -354,7 +354,7 @@ const lowStockDepartmentWindow = "90 days"
 //   - The item's own department (General when it has none), against
 //     wh_items.min_qty / max_qty.
 //   - Any other department named by an Active wh_stock_thresholds row for the
-//     item (by SKU or name), against the threshold's minimum (the largest
+//     item (by item code; by SKU or name for rows with no code yet), against the threshold's minimum (the largest
 //     when several match). A threshold naming the item's own department, or
 //     none, is ignored: wh_items.min_qty governs those.
 //
@@ -374,7 +374,9 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 			SELECT i.id AS item_id, wh_department_key(t.dept) AS department,
 			       MAX(t.min_qty) AS min_qty, MAX(t.reorder_qty) AS reorder_qty
 			FROM wh_stock_thresholds t
-			JOIN wh_items i ON LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name))
+			JOIN wh_items i ON CASE WHEN t.item_code IS NOT NULL
+			                        THEN LOWER(TRIM(t.item_code)) = LOWER(i.sku)
+			                        ELSE LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name)) END
 			WHERE LOWER(TRIM(t.status)) = 'active'
 			  AND i.status = 'active'
 			  AND wh_department_key(t.dept) <> ''

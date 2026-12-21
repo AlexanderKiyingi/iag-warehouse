@@ -12,6 +12,7 @@ import (
 type StockThreshold struct {
 	ID          uuid.UUID `json:"id"`
 	Item        string    `json:"item"`
+	ItemCode    string    `json:"item_code"` // wh_items.sku; set from the name when that is unique
 	Dept        string    `json:"dept"`
 	CurrentQty  float64   `json:"current_qty"`
 	MinQty      float64   `json:"min_qty"`
@@ -25,6 +26,7 @@ type StockThreshold struct {
 type StockReturn struct {
 	ID            uuid.UUID `json:"id"`
 	Item          string    `json:"item"`
+	ItemCode      string    `json:"item_code"` // wh_items.sku; set from sku or a unique name
 	SKU           string    `json:"sku"`
 	Qty           float64   `json:"qty"`
 	ReturnedBy    string    `json:"returned_by"`

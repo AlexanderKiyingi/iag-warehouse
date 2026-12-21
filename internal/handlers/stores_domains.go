@@ -36,8 +36,8 @@ func (a *API) ListThresholds(c *gin.Context) {
 
 func (a *API) CreateThreshold(c *gin.Context) {
 	var body models.StockThreshold
-	if err := bindJSONCoerced(c, &body); err != nil || strings.TrimSpace(body.Item) == "" {
-		badRequest(c, "item is required")
+	if err := bindJSONCoerced(c, &body); err != nil || (strings.TrimSpace(body.Item) == "" && strings.TrimSpace(body.ItemCode) == "") {
+		badRequest(c, "item or item_code is required")
 		return
 	}
 	a.withIdempotency(c, func() (int, any) {
@@ -92,14 +92,14 @@ func (a *API) ListReturns(c *gin.Context) {
 
 func (a *API) CreateReturn(c *gin.Context) {
 	var body models.StockReturn
-	if err := bindJSONCoerced(c, &body); err != nil || strings.TrimSpace(body.Item) == "" {
-		badRequest(c, "item is required")
+	if err := bindJSONCoerced(c, &body); err != nil || (strings.TrimSpace(body.Item) == "" && strings.TrimSpace(body.ItemCode) == "" && strings.TrimSpace(body.SKU) == "") {
+		badRequest(c, "item or item_code is required")
 		return
 	}
 	a.withIdempotency(c, func() (int, any) {
 		row, err := a.Store.CreateReturn(c.Request.Context(), body)
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, row
 	})
