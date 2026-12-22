@@ -60,6 +60,7 @@ func main() {
 	}
 
 	st := store.New(pool)
+	startUnitsRefresher(ctx, cfg)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 
