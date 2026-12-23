@@ -13,12 +13,12 @@ import (
 	"iag-warehouse/backend/internal/models"
 )
 
-const disposalCols = `id, asset_id, asset_tag, method, reason, proceeds, currency, book_value, gate_pass_no, authorized_by, disposed_by, status, disposal_value, requested_by, created_at`
+const disposalCols = `id, asset_id, asset_tag, method, reason, proceeds, currency, book_value, gate_pass_no, authorized_by, disposed_by, status, disposal_value, requested_by, created_at, chain_key`
 
 func scanDisposalRow(row pgx.Row) (models.AssetDisposal, error) {
 	var d models.AssetDisposal
 	err := row.Scan(&d.ID, &d.AssetID, &d.AssetTag, &d.Method, &d.Reason, &d.Proceeds, &d.Currency, &d.BookValue,
-		&d.GatePassNo, &d.AuthorizedBy, &d.DisposedBy, &d.Status, &d.DisposalValue, &d.RequestedBy, &d.CreatedAt)
+		&d.GatePassNo, &d.AuthorizedBy, &d.DisposedBy, &d.Status, &d.DisposalValue, &d.RequestedBy, &d.CreatedAt, &d.ChainKey)
 	return d, err
 }
 
@@ -153,13 +153,21 @@ type DisposalApprovalProgress struct {
 	Complete      bool   `json:"complete"`
 }
 
+// ListDisposalApprovalTiers is the bands in force for new disposals: the active
+// chain when APPROVAL_CHAINS_FROM_DB is on, else the table rows.
 func (s *Store) ListDisposalApprovalTiers(ctx context.Context) ([]DisposalApprovalTier, error) {
-	return scanDisposalTiers(s.pool.Query(ctx, `
-		SELECT tier, label, min_amount, max_amount, required_perm FROM wh_disposal_approval_tiers ORDER BY tier`))
+	if s.chains != nil {
+		def, err := s.chains.ActiveOne(ctx, DisposalChainKey)
+		if err != nil {
+			return nil, err
+		}
+		return disposalTiersFromChain(def), nil
+	}
+	return s.tierTableRows(ctx)
 }
 
-func (s *Store) listDisposalTiersTx(ctx context.Context, tx pgx.Tx) ([]DisposalApprovalTier, error) {
-	return scanDisposalTiers(tx.Query(ctx, `
+func (s *Store) tierTableRows(ctx context.Context) ([]DisposalApprovalTier, error) {
+	return scanDisposalTiers(s.pool.Query(ctx, `
 		SELECT tier, label, min_amount, max_amount, required_perm FROM wh_disposal_approval_tiers ORDER BY tier`))
 }
 
@@ -260,9 +268,9 @@ func (s *Store) ApproveDisposal(ctx context.Context, disposalID uuid.UUID, actor
 	}
 	defer tx.Rollback(ctx)
 
-	var status, requestedBy string
+	var status, requestedBy, chainKey string
 	var value float64
-	err = tx.QueryRow(ctx, `SELECT status, disposal_value, requested_by FROM wh_asset_disposals WHERE id = $1 FOR UPDATE`, disposalID).Scan(&status, &value, &requestedBy)
+	err = tx.QueryRow(ctx, `SELECT status, disposal_value, requested_by, chain_key FROM wh_asset_disposals WHERE id = $1 FOR UPDATE`, disposalID).Scan(&status, &value, &requestedBy, &chainKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.AssetDisposal{}, nil, ErrNotFound
 	}
@@ -277,7 +285,7 @@ func (s *Store) ApproveDisposal(ctx context.Context, disposalID uuid.UUID, actor
 		return models.AssetDisposal{}, nil, fmt.Errorf("%w: the requester cannot approve their own disposal", ErrForbidden)
 	}
 
-	tiers, err := s.listDisposalTiersTx(ctx, tx)
+	tiers, err := s.disposalTiersFor(ctx, chainKey)
 	if err != nil {
 		return models.AssetDisposal{}, nil, err
 	}
@@ -352,9 +360,9 @@ func (s *Store) RejectDisposal(ctx context.Context, disposalID uuid.UUID, actor 
 	}
 	defer tx.Rollback(ctx)
 
-	var status string
+	var status, chainKey string
 	var value float64
-	err = tx.QueryRow(ctx, `SELECT status, disposal_value FROM wh_asset_disposals WHERE id = $1 FOR UPDATE`, disposalID).Scan(&status, &value)
+	err = tx.QueryRow(ctx, `SELECT status, disposal_value, chain_key FROM wh_asset_disposals WHERE id = $1 FOR UPDATE`, disposalID).Scan(&status, &value, &chainKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.AssetDisposal{}, nil, ErrNotFound
 	}
@@ -365,7 +373,7 @@ func (s *Store) RejectDisposal(ctx context.Context, disposalID uuid.UUID, actor 
 		return models.AssetDisposal{}, nil, fmt.Errorf("%w: disposal is %s", ErrInvalidArgument, status)
 	}
 
-	tiers, err := s.listDisposalTiersTx(ctx, tx)
+	tiers, err := s.disposalTiersFor(ctx, chainKey)
 	if err != nil {
 		return models.AssetDisposal{}, nil, err
 	}

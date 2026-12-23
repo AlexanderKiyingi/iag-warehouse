@@ -58,6 +58,10 @@ type Config struct {
 	// the asset once its amount-band tiers have signed. Default false keeps
 	// disposal immediate. Set via WAREHOUSE_REQUIRE_DISPOSAL_APPROVAL.
 	RequireDisposalApproval bool
+	// ApprovalChainsFromDB moves the disposal approval bands onto platform-go's
+	// chainstore: versions, a change log, draft then second-person confirm,
+	// and the shared admin API. Off by default. APPROVAL_CHAINS_FROM_DB.
+	ApprovalChainsFromDB bool
 	// InventoryCostingEnabled turns on weighted-average costing: priced receipts
 	// recompute item avg_cost and valued movement events (unit/total/avg cost)
 	// are emitted for finance to book the perpetual-inventory GL. Default false —
@@ -159,6 +163,7 @@ func Load() (*Config, error) {
 		JWKSURL:                 getenv("JWKS_URL", "http://localhost:3001/.well-known/jwks.json"),
 		Audience:                getenv("AUDIENCE", "iag.warehouse"),
 		RequireDisposalApproval: strings.EqualFold(os.Getenv("WAREHOUSE_REQUIRE_DISPOSAL_APPROVAL"), "true"),
+		ApprovalChainsFromDB:    strings.EqualFold(os.Getenv("APPROVAL_CHAINS_FROM_DB"), "true"),
 		ServiceClientID:         getenv("SERVICE_CLIENT_ID", "iag-warehouse"),
 		ServiceClientSecret:     os.Getenv("SERVICE_CLIENT_SECRET"),
 		CORSOrigins:             splitCSV(corsenv.Allowlist("http://localhost:3000,http://localhost:8080")),

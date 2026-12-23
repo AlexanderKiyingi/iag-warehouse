@@ -388,6 +388,9 @@ type AssetDisposal struct {
 	DisposalValue float64    `json:"disposal_value"`
 	RequestedBy   string     `json:"requested_by"`
 	CreatedAt     time.Time  `json:"created_at"`
+	// ChainKey is the version of the disposal chain this request started on
+	// ("disposal@2"); blank when it started on the tier table.
+	ChainKey string `json:"chain_key,omitempty"`
 }
 
 type PickList struct {

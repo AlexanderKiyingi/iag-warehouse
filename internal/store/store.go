@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,6 +22,9 @@ var ErrForbidden = errors.New("forbidden")
 var ErrInvalidArgument = errors.New("invalid argument")
 
 type Store struct {
+	// chains is the stored disposal approval chain when
+	// APPROVAL_CHAINS_FROM_DB is on (see disposal_chain_store.go).
+	chains    *chainstore.Store
 	pool      *pgxpool.Pool
 	bus       *events.Bus
 	invBridge *inventory.Bridge
