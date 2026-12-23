@@ -49,6 +49,11 @@ type Config struct {
 	// the department catch-up. Unset turns the catch-up off; departments then
 	// come from events only.
 	UpstreamERP string
+	// UpstreamFinance is Finance's base URL (UPSTREAM_FINANCE, no /v1), read with
+	// the service token for the unit list. Unset = built-in unit list only.
+	UpstreamFinance string
+	// UnitsRefresh is how often the unit list is re-read (UNITS_REFRESH_INTERVAL, default 15m).
+	UnitsRefresh time.Duration
 	// HRDepartmentSyncEvery is how often HR's full department list is pulled
 	// after the pull at boot (HR_DEPARTMENT_SYNC_EVERY, default 1h; "0" = at
 	// boot only).
@@ -175,6 +180,8 @@ func Load() (*Config, error) {
 		KafkaDLQTopic:           getenv("KAFKA_DLQ_TOPIC", "iag.warehouse.dlq"),
 		KafkaHRTopic:            getenv("KAFKA_HR_TOPIC", "iag.operations"),
 		UpstreamERP:             strings.TrimSpace(os.Getenv("UPSTREAM_ERP")),
+		UpstreamFinance:         strings.TrimSpace(os.Getenv("UPSTREAM_FINANCE")),
+		UnitsRefresh:            durationEnv("UNITS_REFRESH_INTERVAL", 15*time.Minute),
 		HRDepartmentSyncEvery:   time.Hour,
 		EventBusEnabled:         strings.EqualFold(getenv("EVENT_BUS_ENABLED", "true"), "true"),
 		InventoryCostingEnabled: strings.EqualFold(os.Getenv("INVENTORY_COSTING_ENABLED"), "true"),
@@ -290,4 +297,12 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// durationEnv reads a Go duration ("15m"); unset, invalid or non-positive gives def.
+func durationEnv(key string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(key))); err == nil && d > 0 {
+		return d
+	}
+	return def
 }
