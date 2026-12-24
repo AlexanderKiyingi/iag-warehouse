@@ -266,6 +266,9 @@ func ParseBrokers(raw string) []string {
 	return out
 }
 
+// NotifyChannel is the channel alerts go out on (NOTIFY_CHANNEL, default email).
+func NotifyChannel() string { return defaultNotifyChannel() }
+
 func defaultNotifyChannel() string {
 	if ch := strings.TrimSpace(os.Getenv("NOTIFY_CHANNEL")); ch != "" {
 		return ch
