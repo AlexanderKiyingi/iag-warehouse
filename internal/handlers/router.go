@@ -278,6 +278,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		admin.Use(appmw.RequirePermission("warehouse.admin.read"))
 		{
 			admin.GET("/audit-logs", api.ListAPIAuditLogs)
+			// Every setting, for IAG Admin's Warehouse page.
+			admin.GET("/settings", gin.WrapF(SettingsRegistry(api.Cfg).Handler()))
 			admin.GET("/monitoring/summary", api.AdminMonitoringSummary)
 			admin.GET("/monitoring/activity", api.AdminMonitoringActivity)
 			// The exception report: every time a control was bypassed, who did
