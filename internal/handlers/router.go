@@ -137,6 +137,11 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// disposer can still sign (segregation of duties).
 		v1.POST("/asset-disposals/:id/approve", appmw.RequirePermission("warehouse.view_asset"), api.ApproveDisposal)
 		v1.POST("/asset-disposals/:id/reject", appmw.RequirePermission("warehouse.view_asset"), api.RejectDisposal)
+		if st := api.Store.ChainStore(); st != nil {
+			// APPROVAL_CHAINS_FROM_DB: the shared admin API every service serves
+			// to the iag-admin Approval chains screen.
+			mountApprovalChains(v1, st)
+		}
 		v1.GET("/spare-parts/low-stock", appmw.RequireServiceOrPermission("warehouse.view_stock"), api.LowStock)
 		v1.GET("/spare-parts/by-asset/:asset_tag", appmw.RequireServiceOrPermission("warehouse.view_item"), api.SparePartsByAsset)
 		v1.GET("/spare-compat", appmw.RequirePermission("warehouse.view_item"), api.ListSpareCompat)

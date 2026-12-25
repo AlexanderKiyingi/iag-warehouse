@@ -324,15 +324,20 @@ func (s *Store) DisposeAsset(ctx context.Context, in DisposeAssetInput, requireA
 		value = *in.BookValue
 	}
 	status := "executed"
+	pin := ""
 	if requireApproval {
 		status = "pending_approval"
+		// The bands this disposal will be judged on, fixed now.
+		if pin, err = s.disposalPin(ctx); err != nil {
+			return models.AssetDisposal{}, err
+		}
 	}
 
 	d, err := scanDisposalRow(tx.QueryRow(ctx, `
-		INSERT INTO wh_asset_disposals (asset_id, asset_tag, method, reason, proceeds, currency, book_value, gate_pass_no, authorized_by, disposed_by, status, disposal_value, requested_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		INSERT INTO wh_asset_disposals (asset_id, asset_tag, method, reason, proceeds, currency, book_value, gate_pass_no, authorized_by, disposed_by, status, disposal_value, requested_by, chain_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING `+disposalCols,
-		assetID, in.AssetTag, in.Method, in.Reason, in.Proceeds, currency, in.BookValue, in.GatePassNo, in.AuthorizedBy, in.ActorID, status, value, in.RequestedBy,
+		assetID, in.AssetTag, in.Method, in.Reason, in.Proceeds, currency, in.BookValue, in.GatePassNo, in.AuthorizedBy, in.ActorID, status, value, in.RequestedBy, pin,
 	))
 	if err != nil {
 		return models.AssetDisposal{}, err

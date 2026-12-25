@@ -60,6 +60,14 @@ func main() {
 	}
 
 	st := store.New(pool)
+	if cfg.ApprovalChainsFromDB {
+		// A chainstore that cannot start would leave disposals on a table
+		// nobody is editing any more; refuse to start instead.
+		if err := st.UseChainStore(ctx); err != nil {
+			log.Fatalf("approval chains: %v", err)
+		}
+		log.Printf("approval chains: stored chain on (APPROVAL_CHAINS_FROM_DB)")
+	}
 	startUnitsRefresher(ctx, cfg)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
