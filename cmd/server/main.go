@@ -68,6 +68,7 @@ func main() {
 		}
 		log.Printf("approval chains: stored chain on (APPROVAL_CHAINS_FROM_DB)")
 	}
+	startUnitsRefresher(ctx, cfg)
 	auditStore := auditlog.NewStore(pool)
 	outboxStore := outbox.NewStore(pool)
 

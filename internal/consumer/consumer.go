@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	platformevents "github.com/alvor-technologies/iag-platform-go/events"
+	"github.com/alvor-technologies/iag-platform-go/uom"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
@@ -174,6 +175,9 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleQCBatchHeld(ctx, data)
 	case "dms.dispatch.created":
 		return c.handleDispatchCreated(ctx, data)
+	case uom.EventUnitCreated, uom.EventUnitUpdated, uom.EventUnitRetired:
+		// Finance owns units: a unit added or changed there is known here at once.
+		return c.handleFinanceUnit(eventType, data)
 	case hrdept.EventCreated, hrdept.EventUpdated, hrdept.EventDeactivated, hrdept.EventReactivated:
 		return c.handleDepartment(ctx, eventType, data)
 	case finitems.EventBaseUnitChanged:
@@ -190,6 +194,17 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 	default:
 		return nil
 	}
+}
+
+// handleFinanceUnit applies one finance.unit.* event to the live unit catalogue.
+// An event with no valid code, family or factor goes to the DLQ.
+func (c *Consumer) handleFinanceUnit(eventType string, data map[string]any) error {
+	u, err := uom.UnitFromEvent(data)
+	if err != nil {
+		return platformevents.Permanent(fmt.Errorf("%s: %w", eventType, err))
+	}
+	uom.ApplyUnit(u)
+	return nil
 }
 
 // handleDepartment keeps wh_departments in step with HR. Replays are safe:
