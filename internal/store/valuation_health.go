@@ -18,6 +18,45 @@ type ValuationHealthSummary struct {
 	StockValueOnHand float64 `json:"stock_value_on_hand"`
 }
 
+// StockedItem is one item holding stock, with the cost it would leave at.
+type StockedItem struct {
+	SKU     string  `json:"sku"`
+	Name    string  `json:"name"`
+	Status  string  `json:"status"`
+	UOM     string  `json:"uom"`
+	Qty     float64 `json:"qty"`
+	AvgCost float64 `json:"avg_cost"`
+	Value   float64 `json:"value"`
+}
+
+// StockedItems lists what is on hand, items with no cost first: each of those
+// posts its issues at zero until a priced receipt gives it a cost. Somebody
+// deciding to switch costing on has to read this list first, because every
+// line of it becomes an amount Finance's inventory account is credited with
+// when the stock leaves.
+func (s *Store) StockedItems(ctx context.Context, limit int) ([]StockedItem, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.sku, i.name, i.status, i.uom, SUM(b.qty)::float8, i.avg_cost::float8, (SUM(b.qty) * i.avg_cost)::float8
+		FROM wh_items i JOIN wh_stock_balances b ON b.item_id = i.id
+		GROUP BY i.id
+		HAVING SUM(b.qty) <> 0
+		ORDER BY (i.avg_cost = 0) DESC, SUM(b.qty) * i.avg_cost DESC, i.sku
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StockedItem{}
+	for rows.Next() {
+		var it StockedItem
+		if err := rows.Scan(&it.SKU, &it.Name, &it.Status, &it.UOM, &it.Qty, &it.AvgCost, &it.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // ValuationHealth measures how much stock movement carried a value.
 //
 // Only the movement types that have a financial consequence are counted. A

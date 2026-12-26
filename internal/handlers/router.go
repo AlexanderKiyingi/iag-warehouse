@@ -46,6 +46,18 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if deps.StrictRBAC {
 		v1.Use(appmw.StrictRBAC())
 	}
+	// The Inventory app's own settings, form drafts and activity log
+	// (migration 054). Registered before departmentNames on purpose: a draft
+	// must come back exactly as it was saved, not with department names added.
+	v1.GET("/app-settings", api.ListAppSettings)
+	v1.GET("/app-settings/:name", api.GetAppSetting)
+	v1.PUT("/app-settings/:name", appmw.RequirePermission("warehouse.change_threshold"), api.PutAppSetting)
+	v1.GET("/me/form-drafts", api.ListMyFormDrafts)
+	v1.PUT("/me/form-drafts", api.SaveMyFormDraft)
+	v1.DELETE("/me/form-drafts/:id", api.DeleteMyFormDraft)
+	v1.GET("/activity", api.ListAppActivity)
+	v1.POST("/activity", api.RecordAppActivity)
+
 	// Every department code in a response gets its HR name beside it.
 	v1.Use(api.departmentNames())
 	{

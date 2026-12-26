@@ -40,6 +40,12 @@ func (a *API) ValuationHealth(c *gin.Context) {
 		return
 	}
 
+	stocked, err := a.Store.StockedItems(ctx, 500)
+	if err != nil {
+		storeErr(c, err)
+		return
+	}
+
 	enabled := a.Cfg.InventoryCostingEnabled
 	// Say what it means, not just what it is. "costing_enabled: false" reads as
 	// a setting; the sentence reads as a consequence, and the consequence is
@@ -48,7 +54,7 @@ func (a *API) ValuationHealth(c *gin.Context) {
 	switch {
 	case !enabled:
 		verdict = "Costing is OFF: stock moves but no value reaches finance, so the GL " +
-			"inventory account does not follow this warehouse. Set INVENTORY_COSTING_ENABLED=true."
+			"inventory account does not follow this warehouse. Read docs/STOCK_COSTING_SWITCH_ON.md first."
 	case summary.UnvaluedMovements > 0:
 		verdict = "Costing is on, but some movements carried no value — usually an item " +
 			"with no average cost yet, which values its issues at zero. Check items_without_cost."
@@ -64,6 +70,7 @@ func (a *API) ValuationHealth(c *gin.Context) {
 		"valuation_delta":     summary.ValuationDelta,
 		"items_without_cost":  summary.ItemsWithoutCost,
 		"stock_value_on_hand": summary.StockValueOnHand,
+		"stocked_items":       stocked,
 		"verdict":             verdict,
 	})
 }
