@@ -11,9 +11,17 @@ import (
 	"iag-warehouse/backend/internal/models"
 )
 
+// facilityCols is the column list every facility read returns, in facilityDest
+// order.
+const facilityCols = `id, code, name, site_type, address, status, department, attrs, created_at, updated_at`
+
+func facilityDest(f *models.Facility) []any {
+	return []any{&f.ID, &f.Code, &f.Name, &f.SiteType, &f.Address, &f.Status, &f.Department, &f.Attrs, &f.CreatedAt, &f.UpdatedAt}
+}
+
 func (s *Store) ListFacilities(ctx context.Context) ([]models.Facility, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, code, name, site_type, address, status, attrs, created_at, updated_at
+		SELECT `+facilityCols+`
 		FROM wh_facilities ORDER BY code`)
 	if err != nil {
 		return nil, err
@@ -26,13 +34,19 @@ func (s *Store) CreateFacility(ctx context.Context, in CreateFacilityInput) (mod
 	if in.Status == "" {
 		in.Status = models.FacilityActive
 	}
+	// The owning department is an HR department code, or blank for a central
+	// store site (resolveDepartment refuses an unknown one after the switch).
+	dept, err := resolveDepartment(ctx, s.pool, in.Department)
+	if err != nil {
+		return models.Facility{}, err
+	}
 	var f models.Facility
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO wh_facilities (code, name, site_type, address, status, attrs)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, code, name, site_type, address, status, attrs, created_at, updated_at`,
-		in.Code, in.Name, in.SiteType, in.Address, in.Status, attrsOrEmpty(in.Attrs),
-	).Scan(&f.ID, &f.Code, &f.Name, &f.SiteType, &f.Address, &f.Status, &f.Attrs, &f.CreatedAt, &f.UpdatedAt)
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO wh_facilities (code, name, site_type, address, status, department, attrs)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING `+facilityCols,
+		in.Code, in.Name, in.SiteType, in.Address, in.Status, dept, attrsOrEmpty(in.Attrs),
+	).Scan(facilityDest(&f)...)
 	return f, err
 }
 
@@ -45,22 +59,26 @@ type CreateFacilityInput struct {
 	SiteType string
 	Address  string
 	Status   string
-	Attrs    map[string]any
+	// Department is the owning HR department; blank = a central store site.
+	Department string
+	Attrs      map[string]any
 }
 
 func (s *Store) GetFacilityByCode(ctx context.Context, code string) (models.Facility, error) {
 	var f models.Facility
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, code, name, site_type, address, status, attrs, created_at, updated_at
+		SELECT `+facilityCols+`
 		FROM wh_facilities WHERE code = $1`, code,
-	).Scan(&f.ID, &f.Code, &f.Name, &f.SiteType, &f.Address, &f.Status, &f.Attrs, &f.CreatedAt, &f.UpdatedAt)
+	).Scan(facilityDest(&f)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, ErrNotFound
 	}
 	return f, err
 }
 
-func (s *Store) UpdateFacility(ctx context.Context, code string, name, siteType, address, status *string, attrs map[string]any) (models.Facility, error) {
+// UpdateFacility patches a site. department nil keeps it; a pointer to ""
+// (or "General") makes the site a central store site.
+func (s *Store) UpdateFacility(ctx context.Context, code string, name, siteType, address, status, department *string, attrs map[string]any) (models.Facility, error) {
 	f, err := s.GetFacilityByCode(ctx, code)
 	if err != nil {
 		return f, err
@@ -77,16 +95,23 @@ func (s *Store) UpdateFacility(ctx context.Context, code string, name, siteType,
 	if status != nil {
 		f.Status = *status
 	}
+	if department != nil {
+		dept, err := resolveChangedDepartment(ctx, s.pool, f.Department, *department)
+		if err != nil {
+			return f, err
+		}
+		f.Department = dept
+	}
 	if attrs != nil {
 		f.Attrs = attrs
 	}
 	err = s.pool.QueryRow(ctx, `
 		UPDATE wh_facilities
-		SET name = $2, site_type = $3, address = $4, status = $5, attrs = $6, updated_at = NOW()
+		SET name = $2, site_type = $3, address = $4, status = $5, department = $7, attrs = $6, updated_at = NOW()
 		WHERE code = $1
-		RETURNING id, code, name, site_type, address, status, attrs, created_at, updated_at`,
-		code, f.Name, f.SiteType, f.Address, f.Status, f.Attrs,
-	).Scan(&f.ID, &f.Code, &f.Name, &f.SiteType, &f.Address, &f.Status, &f.Attrs, &f.CreatedAt, &f.UpdatedAt)
+		RETURNING `+facilityCols,
+		code, f.Name, f.SiteType, f.Address, f.Status, f.Attrs, f.Department,
+	).Scan(facilityDest(&f)...)
 	return f, err
 }
 
@@ -330,7 +355,7 @@ func scanFacilities(rows pgx.Rows) ([]models.Facility, error) {
 	var out []models.Facility
 	for rows.Next() {
 		var f models.Facility
-		if err := rows.Scan(&f.ID, &f.Code, &f.Name, &f.SiteType, &f.Address, &f.Status, &f.Attrs, &f.CreatedAt, &f.UpdatedAt); err != nil {
+		if err := rows.Scan(facilityDest(&f)...); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
