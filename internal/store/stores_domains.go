@@ -30,12 +30,13 @@ import (
 // A threshold names its item by code (wh_stock_thresholds.item_code, migration
 // 051). The item text stays for display and for rows not yet matched; when the
 // code is known the list shows the item's CURRENT name.
-const thresholdCols = `t.id, COALESCE(i.name, t.item), COALESCE(t.item_code, ''), t.dept, t.current_qty, t.min_qty, t.reorder_qty, t.alert_method, t.status, t.deactivated_at, COALESCE(t.deactivated_by, ''), t.created_at, t.updated_at`
-const thresholdFrom = ` FROM wh_stock_thresholds t LEFT JOIN wh_items i ON t.item_code IS NOT NULL AND lower(i.sku) = lower(t.item_code)`
+const thresholdCols = `t.id, COALESCE(i.name, t.item), COALESCE(t.item_code, ''), t.dept, t.facility_id, COALESCE(fc.code, ''), COALESCE(fc.name, ''), t.current_qty, t.min_qty, t.reorder_qty, t.alert_method, t.status, t.deactivated_at, COALESCE(t.deactivated_by, ''), t.created_at, t.updated_at`
+const thresholdFrom = ` FROM wh_stock_thresholds t LEFT JOIN wh_items i ON t.item_code IS NOT NULL AND lower(i.sku) = lower(t.item_code)
+	LEFT JOIN wh_facilities fc ON fc.id = t.facility_id`
 
 func scanThreshold(row pgx.Row) (models.StockThreshold, error) {
 	var t models.StockThreshold
-	err := row.Scan(&t.ID, &t.Item, &t.ItemCode, &t.Dept, &t.CurrentQty, &t.MinQty, &t.ReorderQty, &t.AlertMethod, &t.Status, &t.DeactivatedAt, &t.DeactivatedBy, &t.CreatedAt, &t.UpdatedAt)
+	err := row.Scan(&t.ID, &t.Item, &t.ItemCode, &t.Dept, &t.FacilityID, &t.FacilityCode, &t.FacilityName, &t.CurrentQty, &t.MinQty, &t.ReorderQty, &t.AlertMethod, &t.Status, &t.DeactivatedAt, &t.DeactivatedBy, &t.CreatedAt, &t.UpdatedAt)
 	return t, err
 }
 
@@ -86,11 +87,15 @@ func (s *Store) CreateThreshold(ctx context.Context, t models.StockThreshold) (m
 	if err != nil {
 		return models.StockThreshold{}, err
 	}
+	facilityID, err := s.resolveThresholdFacility(ctx, t)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
 	var id uuid.UUID
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO wh_stock_thresholds (item, item_code, dept, current_qty, min_qty, reorder_qty, alert_method, status)
-		VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($7, ''), 'System'), COALESCE(NULLIF($8, ''), 'Active'))
-		RETURNING id`, name, nullIfEmpty(code), t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status).Scan(&id)
+		INSERT INTO wh_stock_thresholds (item, item_code, dept, current_qty, min_qty, reorder_qty, alert_method, status, facility_id)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE(NULLIF($7, ''), 'System'), COALESCE(NULLIF($8, ''), 'Active'), $9)
+		RETURNING id`, name, nullIfEmpty(code), t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status, facilityID).Scan(&id)
 	if err != nil {
 		return models.StockThreshold{}, err
 	}
@@ -119,15 +124,21 @@ func (s *Store) UpdateThreshold(ctx context.Context, id uuid.UUID, t models.Stoc
 	if err != nil {
 		return models.StockThreshold{}, err
 	}
+	// Naming no site leaves the stored one (a site threshold cannot be moved
+	// back to the central pool by a partial update: deactivate it and add a new one).
+	facilityID, err := s.resolveThresholdFacility(ctx, t)
+	if err != nil {
+		return models.StockThreshold{}, err
+	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE wh_stock_thresholds SET item=COALESCE(NULLIF($2, ''), item), item_code=$9, dept=COALESCE(NULLIF($3, ''), dept),
+		UPDATE wh_stock_thresholds SET facility_id=COALESCE($11, facility_id), item=COALESCE(NULLIF($2, ''), item), item_code=$9, dept=COALESCE(NULLIF($3, ''), dept),
 			current_qty=$4, min_qty=$5, reorder_qty=$6,
 			alert_method=COALESCE(NULLIF($7, ''), alert_method), status=COALESCE(NULLIF($8, ''), status),
 			-- who/when follow the status: stamped when it becomes Inactive (kept if it already was), cleared otherwise
 			deactivated_at = CASE WHEN lower(btrim(COALESCE(NULLIF($8, ''), status))) = 'inactive' THEN COALESCE(deactivated_at, NOW()) END,
 			deactivated_by = CASE WHEN lower(btrim(COALESCE(NULLIF($8, ''), status))) = 'inactive' THEN COALESCE(NULLIF(deactivated_by, ''), $10) ELSE '' END,
 			updated_at=NOW()
-		WHERE id=$1`, id, name, t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status, nullIfEmpty(code), by)
+		WHERE id=$1`, id, name, t.Dept, t.CurrentQty, t.MinQty, t.ReorderQty, t.AlertMethod, t.Status, nullIfEmpty(code), by, facilityID)
 	if err != nil {
 		return models.StockThreshold{}, err
 	}
@@ -135,6 +146,34 @@ func (s *Store) UpdateThreshold(ctx context.Context, id uuid.UUID, t models.Stoc
 		return models.StockThreshold{}, ErrNotFound
 	}
 	return s.getThreshold(ctx, id)
+}
+
+// resolveThresholdFacility is the site a threshold names, by facility_code or
+// facility_id; nil when it names none (the central pool). An unknown site is
+// ErrInvalidArgument. A site threshold is checked only while its site has a
+// department (see ListLowStock).
+func (s *Store) resolveThresholdFacility(ctx context.Context, t models.StockThreshold) (*uuid.UUID, error) {
+	code := strings.TrimSpace(t.FacilityCode)
+	if code == "" && t.FacilityID == nil {
+		return nil, nil
+	}
+	var id uuid.UUID
+	var err error
+	if code != "" {
+		err = s.pool.QueryRow(ctx, `SELECT id FROM wh_facilities WHERE code = $1`, code).Scan(&id)
+	} else {
+		err = s.pool.QueryRow(ctx, `SELECT id FROM wh_facilities WHERE id = $1`, *t.FacilityID).Scan(&id)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: unknown site %q", ErrInvalidArgument, code)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if code != "" && t.FacilityID != nil && *t.FacilityID != id {
+		return nil, fmt.Errorf("%w: facility_code and facility_id name different sites", ErrInvalidArgument)
+	}
+	return &id, nil
 }
 
 // DeactivateThreshold is what DELETE /stock-thresholds/:id does: the row stays,

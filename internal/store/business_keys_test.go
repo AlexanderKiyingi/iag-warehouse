@@ -157,7 +157,7 @@ func TestFacilityAddressAndStatusRoundTrip(t *testing.T) {
 
 	addr := "Plot 5, Jinja Road"
 	closed := "inactive"
-	updated, err := s.UpdateFacility(ctx, f.facility.Code, nil, nil, &addr, &closed, nil)
+	updated, err := s.UpdateFacility(ctx, f.facility.Code, nil, nil, &addr, &closed, nil, nil)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}

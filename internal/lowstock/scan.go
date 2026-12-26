@@ -85,6 +85,11 @@ func EventData(item store.LowStockItem) map[string]any {
 		// dedupes restocks on it when present.
 		"stock_department":      item.StockDepartment,
 		"stock_department_name": item.StockDepartmentName,
+		// The department-owned site this report is for; all "" for the
+		// central pool (sites with no department).
+		"facility_code":       item.FacilityCode,
+		"facility_name":       item.FacilityName,
+		"facility_department": item.FacilityDepartment,
 	}
 	// No maximum set: leave max_qty out rather than send a 0 that reads as
 	// "keep none".
@@ -100,6 +105,9 @@ func AlertBody(item store.LowStockItem) string {
 	if item.StockDepartment != "" {
 		pool = item.StockDepartment + " stock"
 	}
+	if item.FacilityCode != "" {
+		pool = fmt.Sprintf("%s at %s", pool, item.FacilityCode)
+	}
 	where := ""
 	if item.BinCode != "" {
 		where = fmt.Sprintf(" Most of it is in bin %s.", item.BinCode)
@@ -108,13 +116,18 @@ func AlertBody(item store.LowStockItem) string {
 		item.SKU, pool, item.Qty, item.MinQty, where)
 }
 
-// AlertDedupeKey keeps one open desk alert per SKU and stock department. The
+// AlertDedupeKey keeps one open desk alert per SKU, stock department and (for
+// a department-owned site) site. The
 // General pool keeps the key alerts had before departments were added, so the
 // change raises no duplicate.
 func AlertDedupeKey(item store.LowStockItem) string {
 	key := "warehouse-lowstock-" + item.SKU
 	if dept := strings.ToLower(strings.TrimSpace(item.StockDepartment)); dept != "" {
 		key += "-dept-" + dept
+	}
+	// A department site is its own alert; the central pool keeps the old key.
+	if site := strings.ToLower(strings.TrimSpace(item.FacilityCode)); site != "" {
+		key += "-site-" + site
 	}
 	return key
 }

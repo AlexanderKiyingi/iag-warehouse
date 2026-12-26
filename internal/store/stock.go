@@ -315,6 +315,12 @@ type LowStockItem struct {
 	// across bins. Nil/"" when the pool has no stock anywhere.
 	BinID   *uuid.UUID `json:"bin_id"`
 	BinCode string     `json:"bin_code"`
+	// FacilityCode/FacilityName/FacilityDepartment name the department-owned
+	// site this row is for (migration 055); all "" for the central pool.
+	// Department and StockDepartment are then the site's department.
+	FacilityCode       string `json:"facility_code"`
+	FacilityName       string `json:"facility_name"`
+	FacilityDepartment string `json:"facility_department"`
 }
 
 // LowStockReorderQty is the quantity procurement should requisition for an item
@@ -348,6 +354,17 @@ const lowStockDepartmentWindow = "90 days"
 // stock measures is always the stock an issue for that department could
 // take.
 //
+// Sites (wh_facilities.department, migration 055). A site with no department
+// is a central store site; the sites of the central pool, taken together, are
+// measured exactly as before, and stock held at a department-owned site does
+// NOT count toward them. A site WITH a department is checked on its own, and
+// only where an Active threshold names that site (wh_stock_thresholds.facility_id):
+// its free stock over all its bins (the site department's rows plus General
+// rows held there) against that threshold's minimum, charged to the site's
+// department. Setting a site's department therefore raises no request until a
+// site threshold exists. With no site departments set the result is the same
+// as before sites had one.
+//
 // The pools checked for an item, each measured on what it can draw (its own
 // free stock plus General, as an issue for it would draw):
 //
@@ -369,12 +386,16 @@ const lowStockDepartmentWindow = "90 days"
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH per_bin AS (
-			SELECT b.item_id, b.department, b.bin_id,
+			SELECT b.item_id, b.department, b.bin_id, f.id AS facility_id,
+			       wh_department_key(f.department) AS site_dept,
 			       SUM(b.qty) AS on_hand,
 			       SUM(GREATEST(b.qty - b.reserved, 0)) AS free
 			FROM wh_stock_balances b
+			JOIN wh_bins bn ON bn.id = b.bin_id
+			JOIN wh_zones z ON z.id = bn.zone_id
+			JOIN wh_facilities f ON f.id = z.facility_id
 			WHERE b.status = 'available'
-			GROUP BY b.item_id, b.department, b.bin_id
+			GROUP BY b.item_id, b.department, b.bin_id, f.id, wh_department_key(f.department)
 		),
 		thr AS (
 			SELECT i.id AS item_id, wh_department_key(t.dept) AS department,
@@ -385,30 +406,52 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 			                        ELSE LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name)) END
 			WHERE LOWER(TRIM(t.status)) = 'active'
 			  AND i.status = 'active'
+			  AND t.facility_id IS NULL
 			  AND wh_department_key(t.dept) <> ''
 			  AND wh_department_key(t.dept) <> wh_department_key(i.department)
 			GROUP BY i.id, wh_department_key(t.dept)
 		),
+		site_thr AS (
+			SELECT i.id AS item_id, f.id AS facility_id, wh_department_key(f.department) AS department,
+			       MAX(t.min_qty) AS min_qty, MAX(t.reorder_qty) AS reorder_qty
+			FROM wh_stock_thresholds t
+			JOIN wh_facilities f ON f.id = t.facility_id
+			JOIN wh_items i ON CASE WHEN t.item_code IS NOT NULL
+			                        THEN LOWER(TRIM(t.item_code)) = LOWER(i.sku)
+			                        ELSE LOWER(TRIM(t.item)) IN (LOWER(i.sku), LOWER(i.name)) END
+			WHERE LOWER(TRIM(t.status)) = 'active'
+			  AND i.status = 'active'
+			  AND wh_department_key(f.department) <> ''
+			GROUP BY i.id, f.id, wh_department_key(f.department)
+		),
 		targets AS (
-			SELECT i.id AS item_id, wh_department_key(i.department) AS department, i.min_qty AS min_qty,
+			SELECT i.id AS item_id, NULL::uuid AS facility_id, wh_department_key(i.department) AS department, i.min_qty AS min_qty,
 			       NULLIF(i.max_qty, 0) AS max_qty, 0::numeric AS reorder_qty
 			FROM wh_items i
 			WHERE i.min_qty > 0
 			  AND i.status = 'active'
 			UNION ALL
-			SELECT thr.item_id, thr.department, thr.min_qty, NULL::numeric, thr.reorder_qty
+			SELECT thr.item_id, NULL::uuid, thr.department, thr.min_qty, NULL::numeric, thr.reorder_qty
 			FROM thr
 			WHERE thr.min_qty > 0
+			UNION ALL
+			SELECT st.item_id, st.facility_id, st.department, st.min_qty, NULL::numeric, st.reorder_qty
+			FROM site_thr st
+			WHERE st.min_qty > 0
 		),
 		pooled AS (
-			SELECT tg.item_id, tg.department, tg.min_qty, tg.max_qty, tg.reorder_qty,
+			SELECT tg.item_id, tg.facility_id, tg.department, tg.min_qty, tg.max_qty, tg.reorder_qty,
 			       COALESCE((SELECT SUM(pb.free) FROM per_bin pb
 			                 WHERE pb.item_id = tg.item_id
-			                   AND (pb.department = tg.department OR pb.department = '')), 0) AS qty,
+			                   AND (pb.department = tg.department OR pb.department = '')
+			                   AND (CASE WHEN tg.facility_id IS NULL THEN pb.site_dept = ''
+			                             ELSE pb.facility_id = tg.facility_id END)), 0) AS qty,
 			       (SELECT pb.bin_id FROM per_bin pb
 			        JOIN wh_bins bn ON bn.id = pb.bin_id
 			        WHERE pb.item_id = tg.item_id
 			          AND (pb.department = tg.department OR pb.department = '')
+			          AND (CASE WHEN tg.facility_id IS NULL THEN pb.site_dept = ''
+			                    ELSE pb.facility_id = tg.facility_id END)
 			        GROUP BY pb.bin_id, bn.code
 			        HAVING SUM(pb.on_hand) > 0
 			        ORDER BY SUM(pb.on_hand) DESC, bn.code
@@ -429,12 +472,15 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		           LIMIT 1
 		       ), '') AS department,
 		       p.department AS stock_department,
-		       p.bin_id, COALESCE(bn.code, '')
+		       p.bin_id, COALESCE(bn.code, ''),
+		       COALESCE(fc.code, ''), COALESCE(fc.name, ''),
+		       CASE WHEN p.facility_id IS NULL THEN '' ELSE p.department END
 		FROM pooled p
 		JOIN wh_items i ON i.id = p.item_id
 		LEFT JOIN wh_bins bn ON bn.id = p.bin_id
+		LEFT JOIN wh_facilities fc ON fc.id = p.facility_id
 		WHERE p.qty < p.min_qty
-		ORDER BY i.sku, i.id, p.department`, lowStockDepartmentWindow, s.lowStockGeneralDept)
+		ORDER BY i.sku, i.id, p.department, COALESCE(fc.code, '')`, lowStockDepartmentWindow, s.lowStockGeneralDept)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +491,8 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		var row LowStockItem
 		var thresholdReorder float64
 		if err := rows.Scan(&row.ItemID, &row.SKU, &row.Name, &row.UOM, &row.Qty, &row.MinQty, &row.MaxQty,
-			&thresholdReorder, &row.Department, &row.StockDepartment, &row.BinID, &row.BinCode); err != nil {
+			&thresholdReorder, &row.Department, &row.StockDepartment, &row.BinID, &row.BinCode,
+			&row.FacilityCode, &row.FacilityName, &row.FacilityDepartment); err != nil {
 			return nil, err
 		}
 		maxQty := 0.0
