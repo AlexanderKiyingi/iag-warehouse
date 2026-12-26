@@ -272,3 +272,49 @@ func TestListLowStockOnlyActiveItems(t *testing.T) {
 		t.Fatal("active item not reported")
 	}
 }
+
+// A store that owns shared items restocks them: with a general-pool department
+// set, low General stock is charged to it instead of the top issuer; a
+// department's own pool is unaffected.
+func TestListLowStockGeneralDepartmentSetting(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	minQ := 100.0
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{MinQty: &minQ}); err != nil {
+		t.Fatalf("set min: %v", err)
+	}
+	f.seed(t, s, ctx, f.bulkBin.Code, 120, 1)
+	cc, fleet := "CC-"+f.suffix, "Fleet"+f.suffix
+	iss, err := s.CreateIssue(ctx, CreateIssueInput{
+		Department: &fleet, CostCenter: &cc,
+		Lines: []IssueLineInput{{ItemID: f.item.ID, Qty: 30, UOM: "kg", BinCode: f.bulkBin.Code}},
+	})
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if _, err := s.PostIssue(ctx, iss.ID, nil); err != nil {
+		t.Fatalf("post issue: %v", err)
+	}
+	t.Cleanup(func() { s.SetLowStockGeneralDepartment("") })
+
+	// Unset: today's behaviour, the top issuer.
+	if got := findLowStock(t, s, ctx, f); got.Department != fleet || got.StockDepartment != "" {
+		t.Fatalf("unset: department=%q stock_department=%q, want %q/\"\"", got.Department, got.StockDepartment, fleet)
+	}
+
+	// Set (padded, any case is normalised like other department values).
+	s.SetLowStockGeneralDepartment("  Stores ")
+	got := findLowStock(t, s, ctx, f)
+	if got.Department != "Stores" || got.StockDepartment != "" {
+		t.Fatalf("set: department=%q stock_department=%q, want Stores/\"\"", got.Department, got.StockDepartment)
+	}
+
+	// An item with its own department is charged to it, not to the setting.
+	own := "Production"
+	if _, err := s.UpdateItem(ctx, f.item.ID, UpdateItemInput{Department: &own}); err != nil {
+		t.Fatalf("set department: %v", err)
+	}
+	if got := findLowStock(t, s, ctx, f); got.Department != "Production" || got.StockDepartment != "Production" {
+		t.Fatalf("owned item: department=%q stock_department=%q, want Production", got.Department, got.StockDepartment)
+	}
+}
