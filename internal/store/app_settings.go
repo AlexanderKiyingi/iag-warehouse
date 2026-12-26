@@ -36,6 +36,7 @@ var appSettingNames = map[string]bool{
 	"themes":                 true,
 	"document-terms":         true,
 	"document-templates":     true,
+	"hardware-devices":       true,
 }
 
 // MaxAppSettingBytes bounds one setting; a logo is the largest expected.
