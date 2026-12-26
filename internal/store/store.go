@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/alvor-technologies/iag-platform-go/uom"
@@ -41,6 +42,9 @@ type Store struct {
 	// legacy 1:1 fallback for items with no listed units (UOM_STRICT).
 	uomStrict bool
 	uomCat    *uom.Catalogue
+	// lowStockGeneralDept is the department charged for low General stock
+	// (LOW_STOCK_GENERAL_DEPARTMENT); "" keeps the top-issuer guess.
+	lowStockGeneralDept string
 }
 
 func New(pool *pgxpool.Pool) *Store {
@@ -54,6 +58,13 @@ func (s *Store) SetCosting(enabled bool, baseCurrency string) {
 	if baseCurrency != "" {
 		s.baseCurrency = baseCurrency
 	}
+}
+
+// SetLowStockGeneralDepartment names the department charged when the shared
+// General pool is low (LOW_STOCK_GENERAL_DEPARTMENT). Empty restores the
+// default: the item's top issuer of the last 90 days.
+func (s *Store) SetLowStockGeneralDepartment(code string) {
+	s.lowStockGeneralDept = strings.TrimSpace(code)
 }
 
 func (s *Store) SetEventBus(bus *events.Bus) {

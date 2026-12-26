@@ -109,6 +109,11 @@ type Config struct {
 	// reports every low item to procurement and alerts the stores desk, so
 	// anything under an hour is refused.
 	LowStockScanEvery time.Duration
+	// LowStockGeneralDepartment (LOW_STOCK_GENERAL_DEPARTMENT) is the HR
+	// department code charged for low stock in the shared General pool (e.g.
+	// STORES). Empty: the department that issued the item most in the last
+	// 90 days, as before.
+	LowStockGeneralDepartment string
 
 	// CountRequireSeparateApprover enforces segregation of duties on cycle
 	// counts: whoever raised, submitted or counted a sheet cannot approve it.
@@ -206,6 +211,8 @@ func Load() (*Config, error) {
 		ItemLifecycleEnforced:         !strings.EqualFold(os.Getenv("WAREHOUSE_ITEM_LIFECYCLE_ENFORCED"), "false"),
 		OrgName:                       getenv("WAREHOUSE_ORG_NAME", "Inspire Africa Group"),
 	}
+
+	c.LowStockGeneralDepartment = strings.TrimSpace(os.Getenv("LOW_STOCK_GENERAL_DEPARTMENT"))
 
 	if v := strings.TrimSpace(os.Getenv("LOW_STOCK_SCAN_EVERY")); v != "" && v != "0" {
 		d, err := time.ParseDuration(v)
