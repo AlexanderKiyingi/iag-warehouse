@@ -79,6 +79,7 @@ func main() {
 	bus.SetOutbox(outboxStore)
 	st.SetEventBus(bus)
 	st.SetCosting(cfg.InventoryCostingEnabled, cfg.BaseCurrency)
+	st.SetLowStockGeneralDepartment(cfg.LowStockGeneralDepartment)
 	st.SetItemLifecycle(cfg.ItemLifecycleEnforced)
 	st.SetUOMStrict(cfg.UOMStrict)
 	defer bus.Close()

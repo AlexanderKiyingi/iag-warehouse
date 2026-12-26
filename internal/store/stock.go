@@ -360,6 +360,12 @@ const lowStockDepartmentWindow = "90 days"
 //
 // A department pool that holds stock but has neither is not checked: it has
 // no minimum.
+//
+// The department charged for a department's pool is that department. For the
+// General pool it is the store's lowStockGeneralDept (LOW_STOCK_GENERAL_DEPARTMENT,
+// e.g. STORES: the central store restocks shared items), normalised through
+// wh_department_key like every other department value; with none set, the
+// department that issued the item most in the last 90 days, else ''.
 func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH per_bin AS (
@@ -410,7 +416,7 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 			FROM targets tg
 		)
 		SELECT i.id, i.sku, i.name, i.uom, p.qty, p.min_qty, p.max_qty, p.reorder_qty,
-		       COALESCE(NULLIF(p.department, ''), (
+		       COALESCE(NULLIF(p.department, ''), NULLIF(wh_department_key($2), ''), (
 		           SELECT wh_department_key(iss.department)
 		           FROM wh_issue_lines l
 		           JOIN wh_issues iss ON iss.id = l.issue_id
@@ -428,7 +434,7 @@ func (s *Store) ListLowStock(ctx context.Context) ([]LowStockItem, error) {
 		JOIN wh_items i ON i.id = p.item_id
 		LEFT JOIN wh_bins bn ON bn.id = p.bin_id
 		WHERE p.qty < p.min_qty
-		ORDER BY i.sku, i.id, p.department`, lowStockDepartmentWindow)
+		ORDER BY i.sku, i.id, p.department`, lowStockDepartmentWindow, s.lowStockGeneralDept)
 	if err != nil {
 		return nil, err
 	}

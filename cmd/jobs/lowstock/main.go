@@ -32,6 +32,7 @@ func main() {
 	defer pool.Close()
 
 	st := store.New(pool)
+	st.SetLowStockGeneralDepartment(cfg.LowStockGeneralDepartment)
 	outboxStore := outbox.NewStore(pool)
 	bus := events.New(events.Config{
 		Brokers: cfg.KafkaBrokers,

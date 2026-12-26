@@ -138,6 +138,13 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current:     func() any { return c.LowStockScanEvery },
 		},
 		settings.Setting{
+			Key: "LOW_STOCK_GENERAL_DEPARTMENT", Group: "Alerts", Kind: settings.Text,
+			Label:       "Department that restocks shared (General) stock",
+			Description: "HR department code, such as STORES. Low stock in the shared General pool is requested for this department. Unset: the department that issued the item most in the last 90 days.",
+			ConnectsTo:  "procurement",
+			Current:     func() any { return c.LowStockGeneralDepartment },
+		},
+		settings.Setting{
 			Key: "NOTIFY_CHANNEL", Group: "Alerts", Kind: settings.Text, Default: "email",
 			Label:   "Send stock alerts by",
 			Current: func() any { return events.NotifyChannel() },
