@@ -10,15 +10,21 @@ import (
 // warehouse model (alerts, returns, gate passes, warranties, event requests).
 
 type StockThreshold struct {
-	ID          uuid.UUID `json:"id"`
-	Item        string    `json:"item"`
-	ItemCode    string    `json:"item_code"` // wh_items.sku; set from the name when that is unique
-	Dept        string    `json:"dept"`
-	CurrentQty  float64   `json:"current_qty"`
-	MinQty      float64   `json:"min_qty"`
-	ReorderQty  float64   `json:"reorder_qty"`
-	AlertMethod string    `json:"alert_method"`
-	Status      string    `json:"status"`
+	ID       uuid.UUID `json:"id"`
+	Item     string    `json:"item"`
+	ItemCode string    `json:"item_code"` // wh_items.sku; set from the name when that is unique
+	Dept     string    `json:"dept"`
+	// FacilityID/FacilityCode/FacilityName: the site the threshold is for, nil
+	// and "" for the central pool (migration 055). On write, facility_code
+	// (or facility_id) names the site; on PATCH, leaving both out keeps it.
+	FacilityID   *uuid.UUID `json:"facility_id"`
+	FacilityCode string     `json:"facility_code"`
+	FacilityName string     `json:"facility_name"`
+	CurrentQty   float64    `json:"current_qty"`
+	MinQty       float64    `json:"min_qty"`
+	ReorderQty   float64    `json:"reorder_qty"`
+	AlertMethod  string     `json:"alert_method"`
+	Status       string     `json:"status"`
 	// Set when the threshold is made Inactive (DELETE, or status set by hand);
 	// cleared on reactivation.
 	DeactivatedAt *time.Time `json:"deactivated_at"`

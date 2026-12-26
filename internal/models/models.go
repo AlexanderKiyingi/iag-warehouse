@@ -71,11 +71,15 @@ type Facility struct {
 	SiteType string    `json:"site_type"`
 	// Address and Status arrived with migration 033. Until then clients
 	// collected both and the service stored neither.
-	Address   string         `json:"address"`
-	Status    string         `json:"status"`
-	Attrs     map[string]any `json:"attrs,omitempty"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Address string `json:"address"`
+	Status  string `json:"status"`
+	// Department is the HR department that owns the site ("" = a central
+	// store site). Low stock at a department site is checked on its own and
+	// charged to this department; migration 055.
+	Department string         `json:"department"`
+	Attrs      map[string]any `json:"attrs,omitempty"`
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
 }
 
 type Zone struct {
@@ -90,40 +94,40 @@ type Zone struct {
 }
 
 type Bin struct {
-	ID              uuid.UUID      `json:"id"`
-	ZoneID          uuid.UUID      `json:"zone_id"`
-	Code            string         `json:"code"`
-	CapacityKg      *float64       `json:"capacity_kg,omitempty"`
-	TemperatureBand *string        `json:"temperature_band,omitempty"`
-	Status          string         `json:"status"`
+	ID              uuid.UUID `json:"id"`
+	ZoneID          uuid.UUID `json:"zone_id"`
+	Code            string    `json:"code"`
+	CapacityKg      *float64  `json:"capacity_kg,omitempty"`
+	TemperatureBand *string   `json:"temperature_band,omitempty"`
+	Status          string    `json:"status"`
 	// RackCode is the rack the bin sits in, "" when it sits straight in the
 	// zone. Address is "FAC / ZONE / RACK / BIN", leaving out the rack when
 	// there is none (migration 042).
-	RackCode string `json:"rack_code"`
-	Address  string `json:"address"`
-	Attrs           map[string]any `json:"attrs,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	RackCode  string         `json:"rack_code"`
+	Address   string         `json:"address"`
+	Attrs     map[string]any `json:"attrs,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 type Item struct {
-	ID            uuid.UUID      `json:"id"`
-	SKU           string         `json:"sku"`
-	Name          string         `json:"name"`
-	MaterialClass string         `json:"material_class"`
-	TrackingMode  string         `json:"tracking_mode"`
-	UOM           string         `json:"uom"`
-	MinQty        float64        `json:"min_qty"`
-	MaxQty        *float64       `json:"max_qty,omitempty"`
-	Department    string         `json:"department"` // "Used by department"; "" = not set
+	ID            uuid.UUID `json:"id"`
+	SKU           string    `json:"sku"`
+	Name          string    `json:"name"`
+	MaterialClass string    `json:"material_class"`
+	TrackingMode  string    `json:"tracking_mode"`
+	UOM           string    `json:"uom"`
+	MinQty        float64   `json:"min_qty"`
+	MaxQty        *float64  `json:"max_qty,omitempty"`
+	Department    string    `json:"department"` // "Used by department"; "" = not set
 	// Category is a wh_stock_categories code and CategoryName its name; both
 	// are "" for an item with no category (migration 042).
-	Category     string `json:"category"`
-	CategoryName string `json:"category_name"`
-	Status       string `json:"status"`
-	Attrs         map[string]any `json:"attrs,omitempty"`
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
+	Category     string         `json:"category"`
+	CategoryName string         `json:"category_name"`
+	Status       string         `json:"status"`
+	Attrs        map[string]any `json:"attrs,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
 }
 
 // MaterialClasses and TrackingModes mirror the CHECK constraints on wh_items
@@ -208,26 +212,26 @@ type StockBalance struct {
 	SerialKey string    `json:"serial_key"`
 	// Department is whose stock this is; "" is General (no department).
 	Department string    `json:"department"`
-	Qty       float64   `json:"qty"`
-	Reserved  float64   `json:"reserved"`
-	Available float64   `json:"available"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"updated_at"`
-	ItemSKU   string    `json:"item_sku,omitempty"`
-	BinCode   string    `json:"bin_code,omitempty"`
+	Qty        float64   `json:"qty"`
+	Reserved   float64   `json:"reserved"`
+	Available  float64   `json:"available"`
+	Status     string    `json:"status"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	ItemSKU    string    `json:"item_sku,omitempty"`
+	BinCode    string    `json:"bin_code,omitempty"`
 }
 
 type Receipt struct {
-	ID          uuid.UUID     `json:"id"`
-	ReceiptNo   *string       `json:"receipt_no,omitempty"` // GR-2026-000001, minted on create
-	ReceiptType string        `json:"receipt_type"`
-	Status      string        `json:"status"`
-	SourceRef   *string       `json:"source_ref,omitempty"`
-	GRNID       *string       `json:"grn_id,omitempty"`
-	POID        *string       `json:"po_id,omitempty"`
-	Supplier    *string       `json:"supplier,omitempty"`
-	ReceivedBy  *string       `json:"received_by,omitempty"`
-	Notes       *string       `json:"notes,omitempty"`
+	ID          uuid.UUID `json:"id"`
+	ReceiptNo   *string   `json:"receipt_no,omitempty"` // GR-2026-000001, minted on create
+	ReceiptType string    `json:"receipt_type"`
+	Status      string    `json:"status"`
+	SourceRef   *string   `json:"source_ref,omitempty"`
+	GRNID       *string   `json:"grn_id,omitempty"`
+	POID        *string   `json:"po_id,omitempty"`
+	Supplier    *string   `json:"supplier,omitempty"`
+	ReceivedBy  *string   `json:"received_by,omitempty"`
+	Notes       *string   `json:"notes,omitempty"`
 	// Value is the receipt's total cost, computed on read from the priced lines
 	// (Σ qty*unit_cost) — not a stored column.
 	Value     float64       `json:"value"`
@@ -252,14 +256,14 @@ type ReceiptLine struct {
 	UOMFactor  float64 `json:"uom_factor"`
 	// PutawayRuleID records which rule chose the bin, kept so the decision can be
 	// audited after the rule has been edited or deleted.
-	PutawayRuleID   *uuid.UUID     `json:"putaway_rule_id,omitempty"`
-	BinID           uuid.UUID      `json:"bin_id"`
-	BinCode         string         `json:"bin_code,omitempty"`
-	LotKey          string         `json:"lot_key"`
-	BatchBusinessID *string        `json:"batch_business_id,omitempty"`
+	PutawayRuleID   *uuid.UUID `json:"putaway_rule_id,omitempty"`
+	BinID           uuid.UUID  `json:"bin_id"`
+	BinCode         string     `json:"bin_code,omitempty"`
+	LotKey          string     `json:"lot_key"`
+	BatchBusinessID *string    `json:"batch_business_id,omitempty"`
 	// Department is whose stock the line puts away; "" is General.
-	Department      string         `json:"department"`
-	Attrs           map[string]any `json:"attrs,omitempty"`
+	Department string         `json:"department"`
+	Attrs      map[string]any `json:"attrs,omitempty"`
 }
 
 type Issue struct {
@@ -288,15 +292,15 @@ type IssueLine struct {
 	// Qty and UOM are always in the item's base unit — every balance, movement
 	// and cost downstream is. EnteredQty/EnteredUOM preserve what was actually
 	// keyed in, and UOMFactor is what converted one into the other.
-	Qty        float64        `json:"qty"`
-	UOM        string         `json:"uom"`
-	EnteredQty float64        `json:"entered_qty"`
-	EnteredUOM string         `json:"entered_uom"`
-	UOMFactor  float64        `json:"uom_factor"`
-	BinID      uuid.UUID      `json:"bin_id"`
-	BinCode    string         `json:"bin_code,omitempty"`
-	LotKey     string         `json:"lot_key"`
-	SerialKey  string         `json:"serial_key"`
+	Qty        float64   `json:"qty"`
+	UOM        string    `json:"uom"`
+	EnteredQty float64   `json:"entered_qty"`
+	EnteredUOM string    `json:"entered_uom"`
+	UOMFactor  float64   `json:"uom_factor"`
+	BinID      uuid.UUID `json:"bin_id"`
+	BinCode    string    `json:"bin_code,omitempty"`
+	LotKey     string    `json:"lot_key"`
+	SerialKey  string    `json:"serial_key"`
 	// Department is whose stock the line draws (its own first, then General);
 	// "" is General only. Not the issue's department, which records who took it.
 	Department string         `json:"department"`
@@ -335,14 +339,14 @@ type Transfer struct {
 }
 
 type TransferLine struct {
-	ID         uuid.UUID      `json:"id"`
-	TransferID uuid.UUID      `json:"transfer_id"`
-	ItemID     uuid.UUID      `json:"item_id"`
-	Qty        float64        `json:"qty"`
-	FromBinID  uuid.UUID      `json:"from_bin_id"`
-	ToBinID    uuid.UUID      `json:"to_bin_id"`
-	LotKey     string         `json:"lot_key"`
-	SerialKey  string         `json:"serial_key"`
+	ID         uuid.UUID `json:"id"`
+	TransferID uuid.UUID `json:"transfer_id"`
+	ItemID     uuid.UUID `json:"item_id"`
+	Qty        float64   `json:"qty"`
+	FromBinID  uuid.UUID `json:"from_bin_id"`
+	ToBinID    uuid.UUID `json:"to_bin_id"`
+	LotKey     string    `json:"lot_key"`
+	SerialKey  string    `json:"serial_key"`
 	// UOM is the item's base unit (Qty is in it); EnteredQty/EnteredUOM keep
 	// what was typed and UOMFactor what converted it (migration 050).
 	UOM        string  `json:"uom"`
@@ -373,14 +377,14 @@ type Asset struct {
 // AssetDisposal records the one-way retirement of a serialized asset out of
 // stores, with the method, any sale proceeds, and the authorization/gate pass.
 type AssetDisposal struct {
-	ID           uuid.UUID  `json:"id"`
-	AssetID      uuid.UUID  `json:"asset_id"`
-	AssetTag     string     `json:"asset_tag"`
-	Method       string     `json:"method"`
-	Reason       string     `json:"reason"`
-	Proceeds     float64    `json:"proceeds"`
-	Currency     string     `json:"currency"`
-	BookValue    *float64   `json:"book_value,omitempty"`
+	ID            uuid.UUID  `json:"id"`
+	AssetID       uuid.UUID  `json:"asset_id"`
+	AssetTag      string     `json:"asset_tag"`
+	Method        string     `json:"method"`
+	Reason        string     `json:"reason"`
+	Proceeds      float64    `json:"proceeds"`
+	Currency      string     `json:"currency"`
+	BookValue     *float64   `json:"book_value,omitempty"`
 	GatePassNo    string     `json:"gate_pass_no"`
 	AuthorizedBy  string     `json:"authorized_by"`
 	DisposedBy    *uuid.UUID `json:"disposed_by,omitempty"`
@@ -406,12 +410,12 @@ type PickList struct {
 }
 
 type PickLine struct {
-	ID         uuid.UUID      `json:"id"`
-	PickListID uuid.UUID      `json:"pick_list_id"`
-	ItemID     uuid.UUID      `json:"item_id"`
-	Qty        float64        `json:"qty"`
-	BinID      uuid.UUID      `json:"bin_id"`
-	LotKey     string         `json:"lot_key"`
+	ID         uuid.UUID `json:"id"`
+	PickListID uuid.UUID `json:"pick_list_id"`
+	ItemID     uuid.UUID `json:"item_id"`
+	Qty        float64   `json:"qty"`
+	BinID      uuid.UUID `json:"bin_id"`
+	LotKey     string    `json:"lot_key"`
 	// Department is whose stock the line reserved. A request line that needed
 	// General stock to cover it is split into one line per department.
 	Department string `json:"department"`
@@ -435,29 +439,29 @@ type PickLine struct {
 }
 
 type Adjustment struct {
-	ID        uuid.UUID  `json:"id"`
-	AdjType   string     `json:"adj_type"`
-	ItemID    uuid.UUID  `json:"item_id"`
-	BinID     uuid.UUID  `json:"bin_id"`
-	LotKey    string     `json:"lot_key"`
-	SerialKey string     `json:"serial_key"`
+	ID        uuid.UUID `json:"id"`
+	AdjType   string    `json:"adj_type"`
+	ItemID    uuid.UUID `json:"item_id"`
+	BinID     uuid.UUID `json:"bin_id"`
+	LotKey    string    `json:"lot_key"`
+	SerialKey string    `json:"serial_key"`
 	// Department is whose stock was adjusted; "" is General.
-	Department string    `json:"department"`
-	QtyBefore float64    `json:"qty_before"`
-	QtyAfter  float64    `json:"qty_after"`
+	Department string  `json:"department"`
+	QtyBefore  float64 `json:"qty_before"`
+	QtyAfter   float64 `json:"qty_after"`
 	// EnteredQty/EnteredUOM/UOMFactor: the figure the operator typed (the
 	// counted quantity or the movement) and its unit, when one was sent
 	// (migration 050). QtyBefore/QtyAfter are always in the base unit.
-	EnteredQty *float64 `json:"entered_qty,omitempty"`
-	EnteredUOM string   `json:"entered_uom,omitempty"`
-	UOMFactor  float64  `json:"uom_factor,omitempty"`
-	Reason    *string    `json:"reason,omitempty"`
-	ActorID   *uuid.UUID `json:"actor_id,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	EnteredQty *float64   `json:"entered_qty,omitempty"`
+	EnteredUOM string     `json:"entered_uom,omitempty"`
+	UOMFactor  float64    `json:"uom_factor,omitempty"`
+	Reason     *string    `json:"reason,omitempty"`
+	ActorID    *uuid.UUID `json:"actor_id,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
 	// Write-off provenance (migration 034). Nullable throughout: an adjustment
 	// raised by a peer service or by count approval knows none of it.
-	ReasonCode     *string  `json:"reason_code,omitempty"`
-	ExpenseAccount *string  `json:"expense_account,omitempty"`
+	ReasonCode     *string `json:"reason_code,omitempty"`
+	ExpenseAccount *string `json:"expense_account,omitempty"`
 	// Declared valuation — what the raiser says the movement was worth. Not the
 	// moving-average cost, which finance books the GL from; see migration 034.
 	UnitCost      *float64 `json:"unit_cost,omitempty"`
@@ -501,14 +505,14 @@ type PackSession struct {
 }
 
 type Movement struct {
-	ID              uuid.UUID      `json:"id"`
-	MovementType    string         `json:"movement_type"`
-	ItemID          *uuid.UUID     `json:"item_id,omitempty"`
-	FromBinID       *uuid.UUID     `json:"from_bin_id,omitempty"`
-	ToBinID         *uuid.UUID     `json:"to_bin_id,omitempty"`
-	Qty             float64        `json:"qty"`
-	LotKey          string         `json:"lot_key"`
-	SerialKey       string         `json:"serial_key"`
+	ID           uuid.UUID  `json:"id"`
+	MovementType string     `json:"movement_type"`
+	ItemID       *uuid.UUID `json:"item_id,omitempty"`
+	FromBinID    *uuid.UUID `json:"from_bin_id,omitempty"`
+	ToBinID      *uuid.UUID `json:"to_bin_id,omitempty"`
+	Qty          float64    `json:"qty"`
+	LotKey       string     `json:"lot_key"`
+	SerialKey    string     `json:"serial_key"`
 	// Department is whose stock moved ("" = General, and every movement
 	// posted before migration 043). ToDepartment is whose stock it became, for
 	// transfer and department_transfer movements; other movements leave it "".
@@ -574,14 +578,14 @@ func RawJSON(v any) json.RawMessage {
 // cannot provide: which item, how much, out of which bin, against which order.
 type StockReservation struct {
 	// ID is the pick line, which is what makes an allocation unique.
-	ID           uuid.UUID `json:"id"`
-	PickListID   uuid.UUID `json:"pick_list_id"`
-	OrderRef     *string   `json:"order_ref,omitempty"`
-	Status       string    `json:"status"`
-	ItemID       uuid.UUID `json:"item_id"`
-	SKU          string    `json:"sku"`
-	ItemName     string    `json:"item_name"`
-	UOM          string    `json:"uom"`
+	ID         uuid.UUID `json:"id"`
+	PickListID uuid.UUID `json:"pick_list_id"`
+	OrderRef   *string   `json:"order_ref,omitempty"`
+	Status     string    `json:"status"`
+	ItemID     uuid.UUID `json:"item_id"`
+	SKU        string    `json:"sku"`
+	ItemName   string    `json:"item_name"`
+	UOM        string    `json:"uom"`
 	// Qty is the amount the pick line claimed; PickedQty is how much has
 	// actually been taken. ReservedQty is the remainder still held against
 	// available stock, which is the number a planner needs.

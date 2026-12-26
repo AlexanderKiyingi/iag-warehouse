@@ -66,3 +66,27 @@ func TestAlertBody(t *testing.T) {
 		t.Fatalf("body: %q", body)
 	}
 }
+
+func TestEventDataCarriesSiteFields(t *testing.T) {
+	general := EventData(store.LowStockItem{SKU: "SKU-1"})
+	for _, k := range []string{"facility_code", "facility_name", "facility_department"} {
+		if v, ok := general[k]; !ok || v != "" {
+			t.Fatalf("%s = %v (present %v), want \"\" for the central pool", k, v, ok)
+		}
+	}
+	item := store.LowStockItem{SKU: "SKU-1", Department: "CONSTRUCTION", StockDepartment: "CONSTRUCTION",
+		FacilityCode: "SITE-A", FacilityName: "Site A", FacilityDepartment: "CONSTRUCTION", BinCode: "B-1"}
+	data := EventData(item)
+	if data["facility_code"] != "SITE-A" || data["facility_name"] != "Site A" || data["facility_department"] != "CONSTRUCTION" {
+		t.Fatalf("site fields: %v", data)
+	}
+	if got := AlertDedupeKey(item); got != "warehouse-lowstock-SKU-1-dept-construction-site-site-a" {
+		t.Fatalf("site alert key = %q", got)
+	}
+	if got := AlertDedupeKey(store.LowStockItem{SKU: "SKU-1", StockDepartment: "CONSTRUCTION"}); got != "warehouse-lowstock-SKU-1-dept-construction" {
+		t.Fatalf("central key changed: %q", got)
+	}
+	if body := AlertBody(item); !strings.Contains(body, "SITE-A") {
+		t.Fatalf("body: %q", body)
+	}
+}

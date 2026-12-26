@@ -22,12 +22,14 @@ func (a *API) ListFacilities(c *gin.Context) {
 
 func (a *API) CreateFacility(c *gin.Context) {
 	var body struct {
-		Code     string         `json:"code"`
-		Name     string         `json:"name"`
-		SiteType string         `json:"site_type"`
-		Address  string         `json:"address"`
-		Status   string         `json:"status"`
-		Attrs    map[string]any `json:"attrs"`
+		Code     string `json:"code"`
+		Name     string `json:"name"`
+		SiteType string `json:"site_type"`
+		Address  string `json:"address"`
+		Status   string `json:"status"`
+		// Department is the owning HR department code; blank = central store.
+		Department string         `json:"department"`
+		Attrs      map[string]any `json:"attrs"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Code == "" || body.Name == "" || body.SiteType == "" {
 		badRequest(c, "code, name, and site_type are required")
@@ -43,15 +45,16 @@ func (a *API) CreateFacility(c *gin.Context) {
 	}
 	a.withIdempotency(c, func() (int, any) {
 		f, err := a.Store.CreateFacility(c.Request.Context(), store.CreateFacilityInput{
-			Code:     body.Code,
-			Name:     body.Name,
-			SiteType: body.SiteType,
-			Address:  body.Address,
-			Status:   body.Status,
-			Attrs:    body.Attrs,
+			Code:       body.Code,
+			Name:       body.Name,
+			SiteType:   body.SiteType,
+			Address:    body.Address,
+			Status:     body.Status,
+			Department: body.Department,
+			Attrs:      body.Attrs,
 		})
 		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
+			return statusForStoreErr(err), gin.H{"error": messageForStoreErr(err)}
 		}
 		return http.StatusCreated, f
 	})
@@ -68,11 +71,13 @@ func (a *API) GetFacility(c *gin.Context) {
 
 func (a *API) PatchFacility(c *gin.Context) {
 	var body struct {
-		Name     *string        `json:"name"`
-		SiteType *string        `json:"site_type"`
-		Address  *string        `json:"address"`
-		Status   *string        `json:"status"`
-		Attrs    map[string]any `json:"attrs"`
+		Name     *string `json:"name"`
+		SiteType *string `json:"site_type"`
+		Address  *string `json:"address"`
+		Status   *string `json:"status"`
+		// Department: omit to keep, "" to make the site a central store site.
+		Department *string        `json:"department"`
+		Attrs      map[string]any `json:"attrs"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -86,7 +91,7 @@ func (a *API) PatchFacility(c *gin.Context) {
 		badRequest(c, "site_type must be one of: "+strings.Join(models.SiteTypes, ", "))
 		return
 	}
-	f, err := a.Store.UpdateFacility(c.Request.Context(), c.Param("code"), body.Name, body.SiteType, body.Address, body.Status, body.Attrs)
+	f, err := a.Store.UpdateFacility(c.Request.Context(), c.Param("code"), body.Name, body.SiteType, body.Address, body.Status, body.Department, body.Attrs)
 	if err != nil {
 		storeErr(c, err)
 		return

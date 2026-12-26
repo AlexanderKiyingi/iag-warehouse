@@ -49,6 +49,7 @@ import (
 // remapPlainColumns are department columns with no unique key on them.
 var remapPlainColumns = []struct{ Table, Column string }{
 	{"wh_items", "department"},
+	{"wh_facilities", "department"},
 	{"wh_stock_categories", "department"},
 	{"wh_stock_thresholds", "dept"},
 	{"wh_receipt_lines", "department"},
