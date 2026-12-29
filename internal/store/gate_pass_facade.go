@@ -122,7 +122,7 @@ func (s *Store) CreateGatePass(ctx context.Context, g models.GatePass) (models.G
 
 	slipNo := strings.TrimSpace(g.GatePassNo)
 	if slipNo == "" {
-		if slipNo, err = nextDocumentNumber(ctx, tx, "gate_pass", "GP"); err != nil {
+		if slipNo, err = nextFreeDocumentNumber(ctx, tx, gatePassSeries, "GP", slipNoTaken); err != nil {
 			return models.GatePass{}, err
 		}
 	}
