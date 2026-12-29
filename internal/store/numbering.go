@@ -37,3 +37,34 @@ func nextDocumentNumber(ctx context.Context, tx pgx.Tx, series, prefix string) (
 	}
 	return fmt.Sprintf("%s-%d-%06d", prefix, year, n), nil
 }
+
+// gatePassSeries is the one counter behind every GP- number. The slip workflow
+// and the flat /gate-passes API each had their own while writing to the same
+// unique wh_slips.slip_no, so the second to reach a number was refused, its
+// counter rolled back with it, and it asked for the same number for ever.
+const gatePassSeries = "gatepass"
+
+// nextFreeDocumentNumber is nextDocumentNumber for a series people can also type
+// into: it passes over numbers already in use. takenSQL answers whether $1 is
+// taken. The counter row stays locked, so no other automatic number can be
+// given out between the check and the insert.
+func nextFreeDocumentNumber(ctx context.Context, tx pgx.Tx, series, prefix, takenSQL string) (string, error) {
+	for {
+		no, err := nextDocumentNumber(ctx, tx, series, prefix)
+		if err != nil {
+			return "", err
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, takenSQL, no).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return no, nil
+		}
+	}
+}
+
+const (
+	slipNoTaken = `SELECT EXISTS (SELECT 1 FROM wh_slips WHERE slip_no = $1)`
+	lpnTaken    = `SELECT EXISTS (SELECT 1 FROM wh_handling_units WHERE lpn = $1)`
+)

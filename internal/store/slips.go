@@ -332,11 +332,11 @@ func (s *Store) AuthorizeSlip(ctx context.Context, id uuid.UUID, actorID *uuid.U
 		}
 	}
 
-	prefix, series := "GP", "gatepass"
+	prefix, series := "GP", gatePassSeries
 	if slipType == models.SlipEquipmentHandover {
 		prefix, series = "EH", "handover"
 	}
-	slipNo, err := nextDocumentNumber(ctx, tx, series, prefix)
+	slipNo, err := nextFreeDocumentNumber(ctx, tx, series, prefix, slipNoTaken)
 	if err != nil {
 		return models.Slip{}, err
 	}

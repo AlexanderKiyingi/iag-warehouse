@@ -62,7 +62,7 @@ func (s *Store) CreateHandlingUnit(ctx context.Context, in CreateHUInput) (model
 
 	lpn := strings.TrimSpace(in.LPN)
 	if lpn == "" {
-		lpn, err = nextDocumentNumber(ctx, tx, "hu", "LPN")
+		lpn, err = nextFreeDocumentNumber(ctx, tx, "hu", "LPN", lpnTaken)
 		if err != nil {
 			return models.HandlingUnit{}, err
 		}
