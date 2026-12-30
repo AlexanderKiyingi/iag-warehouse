@@ -14,11 +14,13 @@ type API struct {
 	Store *store.Store
 	Audit *auditlog.Store
 	Bus   *events.Bus
-	// FinanceAssets checks asset tags with Finance; nil when not connected.
+	// FinanceAssets asks Finance about assets; nil when not connected.
 	FinanceAssets AssetTags
 }
 
-// AssetTags says whether Finance already has an asset with a tag.
+// AssetTags is what Stores asks Finance about assets.
 type AssetTags interface {
 	Taken(ctx context.Context, tag string) (bool, error)
+	// UnderConstructionOn says whether Finance takes assets not yet in service.
+	UnderConstructionOn(ctx context.Context) (bool, error)
 }

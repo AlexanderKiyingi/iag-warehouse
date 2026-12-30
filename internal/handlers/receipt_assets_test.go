@@ -22,7 +22,10 @@ import (
 type fakeTags struct {
 	taken string
 	err   error
+	aucOn bool
 }
+
+func (f fakeTags) UnderConstructionOn(context.Context) (bool, error) { return f.aucOn, f.err }
 
 func (f fakeTags) Taken(_ context.Context, tag string) (bool, error) { return tag == f.taken, f.err }
 

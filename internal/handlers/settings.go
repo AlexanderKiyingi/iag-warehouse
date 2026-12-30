@@ -55,7 +55,7 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 		settings.Setting{
 			Key: "RECEIPTS_CREATE_ASSETS", Group: "Items and Finance", Kind: settings.Bool, Default: "false",
 			Label:       "Machines received on an order become assets",
-			Description: "Posting a goods receipt asks for a tag for each unit in the categories marked as fixed assets, and Finance opens the asset with its cost. Mark the categories in Inventory settings first.",
+			Description: "Posting a goods receipt asks for a tag for each unit in the categories marked as fixed assets, and Finance opens the asset with its cost. Mark the categories in the Finance or Inventory app's settings first. A value saved in the Inventory app's settings replaces it.",
 			Critical:    true,
 			ConnectsTo:  "finance",
 			Needs: []settings.Need{

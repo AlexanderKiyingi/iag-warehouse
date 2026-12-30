@@ -200,6 +200,10 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 	if err != nil {
 		return r, err
 	}
+	asAssets, err := s.GetReceivedAssetsSetting(ctx)
+	if err != nil {
+		return r, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT rl.id, rl.receipt_id, rl.item_id, rl.qty, rl.uom, rl.bin_id, rl.lot_key, rl.batch_business_id,
 			rl.entered_qty, rl.entered_uom, rl.uom_factor, rl.putaway_rule_id, b.code, rl.department,
@@ -211,7 +215,7 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 		JOIN wh_items i ON i.id = rl.item_id
 		LEFT JOIN wh_stock_categories sc ON sc.code = i.category_code
 		JOIN wh_bins b ON b.id = rl.bin_id
-		WHERE rl.receipt_id = $1`, id, s.receiptAssets, s.baseCurrency)
+		WHERE rl.receipt_id = $1`, id, asAssets.Enabled, s.baseCurrency)
 	if err != nil {
 		return r, err
 	}
