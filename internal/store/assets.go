@@ -143,7 +143,13 @@ func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode
 		ActorID:      actorID,
 		Attrs:        map[string]any{"asset_tag": assetTag},
 	})
-	return a, err
+	if err != nil {
+		return a, err
+	}
+	if s.bus != nil && s.bus.Enabled() {
+		return a, s.bus.PublishTx(ctx, tx, events.TypeAssetCheckedIn, map[string]any{"asset_tag": assetTag, "bin_code": binCode}, assetTag)
+	}
+	return a, nil
 }
 
 type CheckOutAssetInput struct {
@@ -258,6 +264,16 @@ func (s *Store) checkOutAssetTx(ctx context.Context, tx pgx.Tx, in CheckOutAsset
 		if in.CustodianRef != "" {
 			data["custodian_ref"] = in.CustodianRef
 		}
+		// What it is, and whether it came in as a fixed asset (migration 056):
+		// Maintenance installs those, not every drill it is lent.
+		var sku, name, serial string
+		var fixed bool
+		if err := tx.QueryRow(ctx, `
+			SELECT i.sku, i.name, COALESCE(w.serial_no, ''), w.receipt_line_id IS NOT NULL
+			FROM wh_assets w JOIN wh_items i ON i.id = w.item_id WHERE w.id = $1`, a.ID).Scan(&sku, &name, &serial, &fixed); err != nil {
+			return a, err
+		}
+		data["sku"], data["item_name"], data["serial_no"], data["fixed_asset"] = sku, name, serial, fixed
 		if err := s.bus.PublishTx(ctx, tx, events.TypeAssetCheckedOut, data, in.AssetTag); err != nil {
 			return a, err
 		}
