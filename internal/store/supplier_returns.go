@@ -379,6 +379,13 @@ func (s *Store) takeBackPostedTx(ctx context.Context, tx pgx.Tx, receiptID, retu
 	note := ""
 	if left > 0.0005 {
 		note = "the rest has already been used, moved or reserved"
+		tags, err := receiptAssetTags(ctx, tx, receiptID, itemID)
+		if err != nil {
+			return 0, "", err
+		}
+		if len(tags) > 0 {
+			note = "received as assets " + strings.Join(tags, ", ") + ": record which one went back, and tell Finance"
+		}
 	}
 	return removed, note, nil
 }

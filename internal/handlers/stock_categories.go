@@ -31,6 +31,9 @@ func (a *API) CreateStockCategory(c *gin.Context) {
 		TrackingMode  string `json:"tracking_mode"`
 		Department    string `json:"department"`
 		SortOrder     int    `json:"sort_order"`
+
+		FixedAsset        bool    `json:"fixed_asset"`
+		FixedAssetMinCost float64 `json:"fixed_asset_min_cost"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -41,6 +44,7 @@ func (a *API) CreateStockCategory(c *gin.Context) {
 		badRequest(c, msg)
 		return
 	}
+	in.FixedAsset, in.FixedAssetMinCost = body.FixedAsset, body.FixedAssetMinCost
 	a.withIdempotency(c, func() (int, any) {
 		cat, err := a.Store.CreateStockCategory(c.Request.Context(), in)
 		if err != nil {
@@ -92,6 +96,9 @@ func (a *API) PatchStockCategory(c *gin.Context) {
 		Department    *string `json:"department"`
 		Active        *bool   `json:"active"`
 		SortOrder     *int    `json:"sort_order"`
+
+		FixedAsset        *bool    `json:"fixed_asset"`
+		FixedAssetMinCost *float64 `json:"fixed_asset_min_cost"`
 	}
 	if err := bindJSONCoerced(c, &body); err != nil {
 		badRequest(c, "invalid JSON")
@@ -116,6 +123,9 @@ func (a *API) PatchStockCategory(c *gin.Context) {
 		Department:    body.Department,
 		Active:        body.Active,
 		SortOrder:     body.SortOrder,
+
+		FixedAsset:        body.FixedAsset,
+		FixedAssetMinCost: body.FixedAssetMinCost,
 	})
 	if err != nil {
 		storeErr(c, err)

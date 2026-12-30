@@ -47,8 +47,8 @@ Obtain tokens from `POST /api/v1/authentication/oauth/token`. The JWT must inclu
 ### Receipts (inbound)
 
 1. `POST /receipts` — draft with lines (`item_id`, `qty`, `bin_code`, `lot_key`).
-2. `POST /receipts/:id/post` — posts to stock (idempotent with `Idempotency-Key` header).
-3. `GET /receipts/:id` — detail with lines.
+2. `POST /receipts/:id/post` — posts to stock (idempotent with `Idempotency-Key` header). A line with `needs_asset_tags: true` (from `GET /receipts/:id`) is received as assets, not stock: send `{"assets":[{"line_id","asset_tag","serial_no"}]}` with one entry per unit. A tag Finance already has is refused (409); if Finance cannot be reached nothing is posted (502/503).
+3. `GET /receipts/:id` — detail with lines, each with `item_sku` and `item_name`.
 
 GRN automation: procurement emits `procurement.grn.posted`; warehouse creates a linked draft. Operators complete bin assignment and post.
 

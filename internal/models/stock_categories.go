@@ -11,15 +11,19 @@ import (
 // type such as "Fleet spare parts", with the defaults a new item in it takes.
 // MaterialClass stays one of the five classes, which costing and putaway key on.
 type StockCategory struct {
-	Code          string    `json:"code"`
-	Name          string    `json:"name"`
-	MaterialClass string    `json:"material_class"`
-	TrackingMode  string    `json:"tracking_mode"`
-	Department    string    `json:"department"`
-	Active        bool      `json:"active"`
-	SortOrder     int       `json:"sort_order"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Code          string `json:"code"`
+	Name          string `json:"name"`
+	MaterialClass string `json:"material_class"`
+	TrackingMode  string `json:"tracking_mode"`
+	Department    string `json:"department"`
+	Active        bool   `json:"active"`
+	SortOrder     int    `json:"sort_order"`
+	// FixedAsset marks items that are received as assets, one tag each, when a
+	// unit costs at least FixedAssetMinCost in base currency (migration 056).
+	FixedAsset        bool      `json:"fixed_asset"`
+	FixedAssetMinCost float64   `json:"fixed_asset_min_cost"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // CategoryCodeFromName builds a category code from its name: upper case, runs

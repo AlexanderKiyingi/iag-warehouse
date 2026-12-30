@@ -101,6 +101,11 @@ type Config struct {
 	// KafkaFinanceTopic carries finance.stock_item.* (KAFKA_FINANCE_TOPIC,
 	// default iag.finance). Read only while ItemsFollowFinance is on.
 	KafkaFinanceTopic string
+	// ReceiptsCreateAssets makes a tagged asset of each unit received on a
+	// purchase order whose stock category is marked as fixed assets, and sends
+	// warehouse.asset.received for Finance to open it. Default off;
+	// RECEIPTS_CREATE_ASSETS=true, after procurement and finance are ready.
+	ReceiptsCreateAssets bool
 	// BaseCurrency stamps the valuation figures on movement events. Default UGX.
 	BaseCurrency string
 	// LowStockScanEvery is the default low-stock scan interval
@@ -202,6 +207,7 @@ func Load() (*Config, error) {
 		ItemsFollowFinance:    strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_FOLLOW_FINANCE")), "true"),
 		ItemsCreatedInFinance: strings.EqualFold(strings.TrimSpace(os.Getenv("ITEMS_CREATED_IN_FINANCE")), "true"),
 		KafkaFinanceTopic:     getenv("KAFKA_FINANCE_TOPIC", "iag.finance"),
+		ReceiptsCreateAssets:  strings.EqualFold(strings.TrimSpace(os.Getenv("RECEIPTS_CREATE_ASSETS")), "true"),
 		BaseCurrency:          getenv("BASE_CURRENCY", "UGX"),
 		// Both segregation-of-duties gates default ON: they are only disabled by
 		// an explicit "false", never by an unset variable.

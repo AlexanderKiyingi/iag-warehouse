@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"iag-warehouse/backend/internal/middleware"
+	"iag-warehouse/backend/internal/models"
 	"iag-warehouse/backend/internal/store"
 )
 
@@ -135,8 +138,35 @@ func (a *API) PostReceipt(c *gin.Context) {
 	if uid, ok := middleware.UserID(c); ok {
 		actorID = &uid
 	}
+	// Tags for the lines received as assets. The body is optional: a receipt
+	// of ordinary stock is posted without one.
+	var body struct {
+		Assets []struct {
+			LineID   string `json:"line_id"`
+			AssetTag string `json:"asset_tag"`
+			SerialNo string `json:"serial_no"`
+		} `json:"assets"`
+	}
+	if c.Request.ContentLength != 0 {
+		if err := bindJSONCoerced(c, &body); err != nil && !errors.Is(err, io.EOF) {
+			badRequest(c, "invalid JSON")
+			return
+		}
+	}
+	units := make([]store.ReceivedUnit, 0, len(body.Assets))
+	for _, u := range body.Assets {
+		lineID, err := uuid.Parse(strings.TrimSpace(u.LineID))
+		if err != nil {
+			badRequest(c, "an asset tag names no receipt line")
+			return
+		}
+		units = append(units, store.ReceivedUnit{LineID: lineID, Tag: u.AssetTag, Serial: u.SerialNo})
+	}
 	a.withIdempotency(c, func() (int, any) {
-		r, err := a.Store.PostReceipt(c.Request.Context(), id, actorID)
+		if code, msg := a.tagsFree(c.Request.Context(), id, units); msg != "" {
+			return code, gin.H{"error": msg}
+		}
+		r, err := a.Store.PostReceipt(c.Request.Context(), id, actorID, units...)
 		if err != nil {
 			if err == store.ErrNotFound {
 				return http.StatusNotFound, gin.H{"error": "not found"}
@@ -149,6 +179,37 @@ func (a *API) PostReceipt(c *gin.Context) {
 		}
 		return http.StatusOK, r
 	})
+}
+
+// tagsFree checks with Finance that none of the tags is on an asset it already
+// has. It returns a message when the receipt cannot be posted. A receipt that
+// is posted already is left to PostReceipt, which answers with it: its own tags
+// are in Finance by then.
+func (a *API) tagsFree(ctx context.Context, receiptID uuid.UUID, units []store.ReceivedUnit) (int, string) {
+	if len(units) == 0 {
+		return 0, ""
+	}
+	if r, err := a.Store.GetReceipt(ctx, receiptID); err != nil || r.Status != models.ReceiptDraft {
+		return 0, ""
+	}
+	if a.FinanceAssets == nil {
+		return http.StatusServiceUnavailable, "Finance is not connected to Stores (UPSTREAM_FINANCE), so the asset tags cannot be checked. Nothing was posted."
+	}
+	for _, u := range units {
+		tag, err := store.NormalizeAssetTag(u.Tag)
+		if err != nil {
+			return http.StatusBadRequest, messageForStoreErr(err)
+		}
+		taken, err := a.FinanceAssets.Taken(ctx, tag)
+		if err != nil {
+			slog.Error("asset tag check with finance", "tag", tag, "err", err)
+			return http.StatusBadGateway, "Finance could not be reached to check the asset tags. Nothing was posted. Try again in a moment."
+		}
+		if taken {
+			return http.StatusConflict, "Finance already has an asset with tag " + tag + ". Use another tag."
+		}
+	}
+	return 0, ""
 }
 
 type receiptLineBody struct {

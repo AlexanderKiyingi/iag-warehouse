@@ -27,6 +27,9 @@ type ReceiptLineInput struct {
 	// Department is whose stock the line receives (nil = the item's
 	// department; pointer to "" = General).
 	Department *string
+	// GRNStockable is where procurement booked the line's value: true to stock,
+	// false to expense, nil when it did not say.
+	GRNStockable *bool
 }
 
 type CreateReceiptInput struct {
@@ -45,6 +48,9 @@ type CreateReceiptInput struct {
 	// AllowRestrictedItems lifts the `restricted` item status for a caller
 	// holding warehouse.override_item_status. See CreateIssueInput.
 	AllowRestrictedItems bool
+	// Currency of the lines' unit costs, and the event the goods receipt came
+	// in on; both "" on a receipt typed in here.
+	Currency, GRNEventID string
 }
 
 // receiptReadCols selects a receipt plus its computed monetary value (Σ of the
@@ -87,10 +93,10 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 
 	var receipt models.Receipt
 	err = tx.QueryRow(ctx, `
-		INSERT INTO wh_receipts (receipt_no, receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO wh_receipts (receipt_no, receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by, currency, grn_event_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id, receipt_no, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes, posted_at, created_by, created_at, updated_at`,
-		receiptNo, in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy,
+		receiptNo, in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy, strings.ToUpper(strings.TrimSpace(in.Currency)), in.GRNEventID,
 	).Scan(&receipt.ID, &receipt.ReceiptNo, &receipt.ReceiptType, &receipt.Status, &receipt.SourceRef, &receipt.GRNID, &receipt.POID, &receipt.Supplier, &receipt.ReceivedBy, &receipt.Notes, &receipt.PostedAt, &receipt.CreatedBy, &receipt.CreatedAt, &receipt.UpdatedAt)
 	if err != nil {
 		return receipt, err
@@ -141,12 +147,12 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 		var rl models.ReceiptLine
 		err = tx.QueryRow(ctx, `
 			INSERT INTO wh_receipt_lines (receipt_id, item_id, qty, uom, bin_id, lot_key, batch_business_id,
-				unit_cost, entered_qty, entered_uom, uom_factor, putaway_rule_id, department)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+				unit_cost, entered_qty, entered_uom, uom_factor, putaway_rule_id, department, grn_stockable)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			RETURNING id, receipt_id, item_id, qty, uom, bin_id, lot_key, batch_business_id,
 				entered_qty, entered_uom, uom_factor, putaway_rule_id, department`,
 			receipt.ID, line.ItemID, conv.BaseQty, conv.BaseUOM, bin.ID, lotKey, line.BatchBusinessID,
-			unitCost, conv.EnteredQty, conv.EnteredUOM, conv.Factor, ruleID, dept,
+			unitCost, conv.EnteredQty, conv.EnteredUOM, conv.Factor, ruleID, dept, line.GRNStockable,
 		).Scan(&rl.ID, &rl.ReceiptID, &rl.ItemID, &rl.Qty, &rl.UOM, &rl.BinID, &rl.LotKey, &rl.BatchBusinessID,
 			&rl.EnteredQty, &rl.EnteredUOM, &rl.UOMFactor, &rl.PutawayRuleID, &rl.Department)
 		if err != nil {
@@ -196,10 +202,16 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT rl.id, rl.receipt_id, rl.item_id, rl.qty, rl.uom, rl.bin_id, rl.lot_key, rl.batch_business_id,
-			rl.entered_qty, rl.entered_uom, rl.uom_factor, rl.putaway_rule_id, b.code, rl.department
+			rl.entered_qty, rl.entered_uom, rl.uom_factor, rl.putaway_rule_id, b.code, rl.department,
+			$2 AND r.status = 'draft' AND `+lineIsAssetSQL("$3")+`,
+			COALESCE((SELECT array_agg(a.asset_tag ORDER BY a.asset_tag) FROM wh_assets a WHERE a.receipt_line_id = rl.id), '{}'),
+			i.sku, i.name
 		FROM wh_receipt_lines rl
+		JOIN wh_receipts r ON r.id = rl.receipt_id
+		JOIN wh_items i ON i.id = rl.item_id
+		LEFT JOIN wh_stock_categories sc ON sc.code = i.category_code
 		JOIN wh_bins b ON b.id = rl.bin_id
-		WHERE rl.receipt_id = $1`, id)
+		WHERE rl.receipt_id = $1`, id, s.receiptAssets, s.baseCurrency)
 	if err != nil {
 		return r, err
 	}
@@ -208,7 +220,8 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 		var line models.ReceiptLine
 		if err := rows.Scan(&line.ID, &line.ReceiptID, &line.ItemID, &line.Qty, &line.UOM, &line.BinID,
 			&line.LotKey, &line.BatchBusinessID, &line.EnteredQty, &line.EnteredUOM, &line.UOMFactor,
-			&line.PutawayRuleID, &line.BinCode, &line.Department); err != nil {
+			&line.PutawayRuleID, &line.BinCode, &line.Department, &line.NeedsAssetTags, &line.AssetTags,
+			&line.ItemSKU, &line.ItemName); err != nil {
 			return r, err
 		}
 		r.Lines = append(r.Lines, line)
@@ -216,7 +229,9 @@ func (s *Store) GetReceipt(ctx context.Context, id uuid.UUID) (models.Receipt, e
 	return r, rows.Err()
 }
 
-func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *uuid.UUID) (models.Receipt, error) {
+// PostReceipt puts a draft's goods into stock. Lines received as assets (see
+// lineIsAssetSQL) become assets instead, and need units: a tag for each one.
+func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *uuid.UUID, units ...ReceivedUnit) (models.Receipt, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return models.Receipt{}, err
@@ -248,8 +263,17 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		return models.Receipt{}, ErrConflict
 	}
 
+	header, assetLines, err := s.receiptAssetLinesTx(ctx, tx, receiptID)
+	if err != nil {
+		return models.Receipt{}, err
+	}
+	tagged, err := checkReceivedUnits(assetLines, units)
+	if err != nil {
+		return models.Receipt{}, err
+	}
+
 	rows, err := tx.Query(ctx, `
-		SELECT rl.item_id, rl.qty, rl.bin_id, rl.lot_key, rl.batch_business_id, i.sku, rl.unit_cost, rl.department
+		SELECT rl.id, rl.item_id, rl.qty, rl.bin_id, rl.lot_key, rl.batch_business_id, i.sku, rl.unit_cost, rl.department
 		FROM wh_receipt_lines rl
 		JOIN wh_items i ON i.id = rl.item_id
 		WHERE rl.receipt_id = $1`, receiptID)
@@ -257,6 +281,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		return models.Receipt{}, err
 	}
 	type lineRow struct {
+		id       uuid.UUID
 		itemID   uuid.UUID
 		qty      float64
 		binID    uuid.UUID
@@ -269,7 +294,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 	var lines []lineRow
 	for rows.Next() {
 		var l lineRow
-		if err := rows.Scan(&l.itemID, &l.qty, &l.binID, &l.lotKey, &l.batchID, &l.sku, &l.unitCost, &l.dept); err != nil {
+		if err := rows.Scan(&l.id, &l.itemID, &l.qty, &l.binID, &l.lotKey, &l.batchID, &l.sku, &l.unitCost, &l.dept); err != nil {
 			rows.Close()
 			return models.Receipt{}, err
 		}
@@ -284,6 +309,19 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 	var eventLines []map[string]any
 	for _, l := range lines {
 		lotKey, serialKey := normalizeKeys(l.lotKey, "")
+		if al, ok := assetLines[l.id]; ok {
+			if err := s.receiveAssetsTx(ctx, tx, header, al, tagged[l.id], actorID); err != nil {
+				return models.Receipt{}, err
+			}
+			tags := make([]string, 0, len(tagged[l.id]))
+			for _, u := range tagged[l.id] {
+				tags = append(tags, u.Tag)
+			}
+			eventLines = append(eventLines, map[string]any{
+				"item_id": l.itemID.String(), "sku": l.sku, "qty": l.qty, "lot_key": lotKey, "department": l.dept, "asset_tags": tags,
+			})
+			continue
+		}
 		// Recompute moving-average cost BEFORE applying this line's quantity, so
 		// on-hand reflects the pre-receipt balance (no-op when costing is off or
 		// the line is unpriced).
@@ -409,10 +447,13 @@ func UnmatchedGRNNotes(grnID string, unmatched []UnmatchedGRNLine) string {
 		len(unmatched), grnID, strings.Join(parts, "; "))
 }
 
+// GRNSource is what procurement's event says of the receipt as a whole.
+type GRNSource struct{ EventID, Currency string }
+
 // CreateDraftReceiptFromGRNEvent raises the draft receipt for a posted GRN,
 // once per GRN. Lines the consumer could not match are listed in its notes
 // rather than dropped without a trace.
-func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string, poID string, lines []ReceiptLineInput, unmatched []UnmatchedGRNLine) (models.Receipt, error) {
+func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string, poID string, lines []ReceiptLineInput, unmatched []UnmatchedGRNLine, src GRNSource) (models.Receipt, error) {
 	var existing uuid.UUID
 	err := s.pool.QueryRow(ctx, `
 		SELECT target_id FROM wh_external_refs
@@ -435,6 +476,8 @@ func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string
 		POID:        strPtr(poID),
 		Notes:       notes,
 		Lines:       lines,
+		Currency:    src.Currency,
+		GRNEventID:  src.EventID,
 	})
 	if err != nil {
 		return r, err

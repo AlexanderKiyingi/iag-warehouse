@@ -145,7 +145,15 @@ func (c *Consumer) handle(ctx context.Context, env platformevents.Envelope) erro
 	if env.Type == "" {
 		return platformevents.Permanent(errMissingEventType)
 	}
-	return c.dispatch(ctx, env.Type, env.Data)
+	return c.dispatch(context.WithValue(ctx, eventIDKey{}, env.ID), env.Type, env.Data)
+}
+
+// eventIDKey carries the event's id to handlers that keep it.
+type eventIDKey struct{}
+
+func eventID(ctx context.Context) string {
+	id, _ := ctx.Value(eventIDKey{}).(string)
+	return id
 }
 
 func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[string]any) error {
@@ -260,12 +268,14 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 	if grnID == "" {
 		return nil
 	}
+	currency, _ := strField(data, "currency")
+	src := store.GRNSource{EventID: eventID(ctx), Currency: currency}
 	linesRaw, ok := data["lines"].([]any)
 	if services, _ := data["services"].([]any); len(linesRaw) == 0 && len(services) > 0 {
 		return nil // work, not goods: nothing arrives at the warehouse
 	}
 	if !ok {
-		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil)
+		_, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, nil, nil, src)
 		return err
 	}
 	// The receiving department, when procurement sends one (the
@@ -341,9 +351,11 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 			ItemID: itemID, Qty: qty, UOM: uom, BinCode: binCode, LotKey: lotKey, BatchBusinessID: batchID,
 			UnitCost:   numField(m, "unit_price"),
 			Department: c.grnDepartment(ctx, grnID, lineDept),
+
+			GRNStockable: boolField(m, "stockable"),
 		})
 	}
-	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched)
+	r, err := c.store.CreateDraftReceiptFromGRNEvent(ctx, grnID, poID, lines, unmatched, src)
 	if err != nil {
 		// A line that names no department takes its item's and is never
 		// refused for it, and grnDepartment already dropped a GRN
@@ -364,6 +376,14 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 	}
 	for _, w := range waiting {
 		c.reportShortReturn(ctx, w)
+	}
+	return nil
+}
+
+// boolField is nil when the key is absent or not a boolean.
+func boolField(m map[string]any, key string) *bool {
+	if v, ok := m[key].(bool); ok {
+		return &v
 	}
 	return nil
 }

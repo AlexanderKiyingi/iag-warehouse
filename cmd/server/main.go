@@ -17,6 +17,7 @@ import (
 	"iag-warehouse/backend/internal/consumer"
 	"iag-warehouse/backend/internal/db"
 	"iag-warehouse/backend/internal/events"
+	"iag-warehouse/backend/internal/finassets"
 	"iag-warehouse/backend/internal/handlers"
 	"iag-warehouse/backend/internal/hrdept"
 	"iag-warehouse/backend/internal/lowstock"
@@ -79,6 +80,7 @@ func main() {
 	bus.SetOutbox(outboxStore)
 	st.SetEventBus(bus)
 	st.SetCosting(cfg.InventoryCostingEnabled, cfg.BaseCurrency)
+	st.SetReceiptAssets(cfg.ReceiptsCreateAssets)
 	st.SetLowStockGeneralDepartment(cfg.LowStockGeneralDepartment)
 	st.SetItemLifecycle(cfg.ItemLifecycleEnforced)
 	st.SetUOMStrict(cfg.UOMStrict)
@@ -152,6 +154,9 @@ func main() {
 	}
 
 	api := &handlers.API{Cfg: cfg, Store: st, Audit: auditStore, Bus: bus}
+	if fa := finassets.New(cfg.UpstreamFinance, financeToken(cfg)); fa != nil {
+		api.FinanceAssets = fa
+	}
 	router := handlers.NewRouter(handlers.RouterDeps{
 		API:          api,
 		Audit:        auditStore,
