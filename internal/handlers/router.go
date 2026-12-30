@@ -171,6 +171,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		// How often low stock is reported to procurement (Inventory → Settings).
 		v1.GET("/settings/low-stock-scan", appmw.RequirePermission("warehouse.view_threshold"), api.GetLowStockScan)
 		v1.PUT("/settings/low-stock-scan", appmw.RequirePermission("warehouse.change_threshold"), api.SetLowStockScan)
+		registerReceivedAssetsRoutes(v1, api)
 
 		v1.GET("/returns", appmw.RequirePermission("warehouse.view_return"), api.ListReturns)
 		v1.POST("/returns", appmw.RequirePermission("warehouse.add_return"), api.CreateReturn)

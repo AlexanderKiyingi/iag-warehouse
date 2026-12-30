@@ -22,7 +22,8 @@ type ReceivedUnit struct {
 	Serial string
 }
 
-// SetReceiptAssets turns on making assets from receipts (RECEIPTS_CREATE_ASSETS).
+// SetReceiptAssets says whether receipts make assets until Settings says so
+// (RECEIPTS_CREATE_ASSETS; see ReceivedAssetsSetting).
 func (s *Store) SetReceiptAssets(on bool) { s.receiptAssets = on }
 
 // lineIsAssetSQL is true for a receipt line that is received as assets: its
@@ -113,7 +114,9 @@ type receiptHeader struct {
 // receiptAssetLinesTx reads the draft's lines that are received as assets.
 func (s *Store) receiptAssetLinesTx(ctx context.Context, tx pgx.Tx, receiptID uuid.UUID) (receiptHeader, map[uuid.UUID]receiptAssetLine, error) {
 	h, out := receiptHeader{id: receiptID}, map[uuid.UUID]receiptAssetLine{}
-	if !s.receiptAssets {
+	if on, err := s.receivedAssetsSetting(ctx, tx); err != nil {
+		return h, nil, err
+	} else if !on.Enabled {
 		return h, out, nil
 	}
 	if err := tx.QueryRow(ctx, `
