@@ -246,6 +246,8 @@ type ReceiptLine struct {
 	ID        uuid.UUID `json:"id"`
 	ReceiptID uuid.UUID `json:"receipt_id"`
 	ItemID    uuid.UUID `json:"item_id"`
+	ItemSKU   string    `json:"item_sku,omitempty"`
+	ItemName  string    `json:"item_name,omitempty"`
 	// Qty and UOM are in the item's base unit; EnteredQty/EnteredUOM are what the
 	// paperwork said. UnitCost is likewise per base unit, converted from the
 	// purchase price on entry, so valuation never has to know about case sizes.
@@ -264,6 +266,10 @@ type ReceiptLine struct {
 	// Department is whose stock the line puts away; "" is General.
 	Department string         `json:"department"`
 	Attrs      map[string]any `json:"attrs,omitempty"`
+	// NeedsAssetTags is true on a draft line that is received as assets: posting
+	// needs a tag for each unit. AssetTags are the assets it became.
+	NeedsAssetTags bool     `json:"needs_asset_tags"`
+	AssetTags      []string `json:"asset_tags,omitempty"`
 }
 
 type Issue struct {

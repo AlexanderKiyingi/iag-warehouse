@@ -45,6 +45,9 @@ type Store struct {
 	// lowStockGeneralDept is the department charged for low General stock
 	// (LOW_STOCK_GENERAL_DEPARTMENT); "" keeps the top-issuer guess.
 	lowStockGeneralDept string
+	// receiptAssets makes tagged assets of the lines of marked categories
+	// (RECEIPTS_CREATE_ASSETS, migration 056).
+	receiptAssets bool
 }
 
 func New(pool *pgxpool.Pool) *Store {

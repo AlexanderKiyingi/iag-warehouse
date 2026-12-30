@@ -53,6 +53,19 @@ func SettingsRegistry(c *config.Config) *settings.Registry {
 			Current: func() any { return c.ItemsCreatedInFinance },
 		},
 		settings.Setting{
+			Key: "RECEIPTS_CREATE_ASSETS", Group: "Items and Finance", Kind: settings.Bool, Default: "false",
+			Label:       "Machines received on an order become assets",
+			Description: "Posting a goods receipt asks for a tag for each unit in the categories marked as fixed assets, and Finance opens the asset with its cost. Mark the categories in Inventory settings first.",
+			Critical:    true,
+			ConnectsTo:  "finance",
+			Needs: []settings.Need{
+				{Tool: "warehouse", Key: "UPSTREAM_FINANCE", Why: "tags are checked against Finance's asset list"},
+				{Tool: "warehouse", Key: "EVENT_BUS_ENABLED", Value: "true", Why: "Finance hears about the asset through events"},
+				{Tool: "finance", Key: "ASSETS_UNDER_CONSTRUCTION_ENABLED", Value: "true", Why: "Finance puts the asset in service from there"},
+			},
+			Current: func() any { return c.ReceiptsCreateAssets },
+		},
+		settings.Setting{
 			Key: "WAREHOUSE_ITEM_LIFECYCLE_ENFORCED", Group: "Items and Finance", Kind: settings.Bool, Default: "true",
 			Label:       "Item status limits what can be done with an item",
 			Description: "On: draft, restricted, obsolete and blocked items cannot be received or issued as their status says. Off: status is only a label.",
