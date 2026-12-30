@@ -24,6 +24,17 @@ func (a *API) ListAssets(c *gin.Context) {
 	ok(c, gin.H{"items": items})
 }
 
+// ListAssetsOut backs GET /assets/checked-out: who holds each asset that has
+// left the store.
+func (a *API) ListAssetsOut(c *gin.Context) {
+	items, err := a.Store.AssetsOut(c.Request.Context())
+	if err != nil {
+		storeErr(c, err)
+		return
+	}
+	ok(c, gin.H{"items": items})
+}
+
 func (a *API) CreateAsset(c *gin.Context) {
 	var body struct {
 		AssetTag  string         `json:"asset_tag"`
@@ -55,7 +66,8 @@ func (a *API) CreateAsset(c *gin.Context) {
 }
 
 // CheckInAsset puts an asset back into a bin. bin_code may be left out: the
-// asset then goes back to the bin it was checked out from.
+// asset then goes back to the bin it was checked out from. A person cannot
+// return what HR issued (409); HR does that through its own sign-in.
 func (a *API) CheckInAsset(c *gin.Context) {
 	var body struct {
 		BinCode string `json:"bin_code"`
@@ -71,7 +83,11 @@ func (a *API) CheckInAsset(c *gin.Context) {
 		actorID = &uid
 	}
 	a.withIdempotency(c, func() (int, any) {
-		asset, err := a.Store.CheckInAsset(c.Request.Context(), c.Param("tag"), body.BinCode, actorID)
+		checkIn := a.Store.ReturnAsset
+		if claims, ok := middleware.PlatformClaims(c); ok && claims.IsService() {
+			checkIn = a.Store.CheckInAsset
+		}
+		asset, err := checkIn(c.Request.Context(), c.Param("tag"), body.BinCode, actorID)
 		if err != nil {
 			return statusForStoreErr(err), gin.H{"error": plainRefusal(messageForStoreErr(err))}
 		}

@@ -135,6 +135,7 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/cycle-counts", appmw.RequirePermission("warehouse.cycle_count"), api.CreateCycleCount)
 
 		v1.GET("/assets", appmw.RequirePermission("warehouse.view_asset"), api.ListAssets)
+		v1.GET("/assets/checked-out", appmw.RequirePermission("warehouse.view_asset"), api.ListAssetsOut)
 		v1.POST("/assets", appmw.RequirePermission("warehouse.add_asset"), api.CreateAsset)
 		v1.POST("/assets/:tag/check-in", appmw.RequireServiceOrPermission("warehouse.checkin_asset"), api.CheckInAsset)
 		v1.POST("/assets/:tag/check-out", appmw.RequireServiceOrPermission("warehouse.checkout_asset"), api.CheckOutAsset)
