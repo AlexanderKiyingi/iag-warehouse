@@ -83,12 +83,22 @@ var ErrNoReturnBin = fmt.Errorf("%w: name the bin it goes into: this asset has n
 // CheckInAsset puts an asset back into a bin and clears who held it. An empty
 // binCode sends it back to the bin it was checked out from.
 func (s *Store) CheckInAsset(ctx context.Context, assetTag, binCode string, actorID *uuid.UUID) (models.Asset, error) {
+	return s.checkInAsset(ctx, assetTag, binCode, actorID, false)
+}
+
+// ReturnAsset is CheckInAsset for a person at the store. What HR issued to
+// somebody is refused: HR keeps who holds it, and returns it from its side.
+func (s *Store) ReturnAsset(ctx context.Context, assetTag, binCode string, actorID *uuid.UUID) (models.Asset, error) {
+	return s.checkInAsset(ctx, assetTag, binCode, actorID, true)
+}
+
+func (s *Store) checkInAsset(ctx context.Context, assetTag, binCode string, actorID *uuid.UUID, byPerson bool) (models.Asset, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return models.Asset{}, err
 	}
 	defer tx.Rollback(ctx)
-	a, err := s.checkInAssetTx(ctx, tx, assetTag, binCode, actorID)
+	a, err := s.checkInAssetTx(ctx, tx, assetTag, binCode, actorID, byPerson)
 	if err != nil {
 		return a, err
 	}
@@ -98,18 +108,31 @@ func (s *Store) CheckInAsset(ctx context.Context, assetTag, binCode string, acto
 	return s.GetAssetByTag(ctx, assetTag)
 }
 
-func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode string, actorID *uuid.UUID) (models.Asset, error) {
+func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode string, actorID *uuid.UUID, byPerson bool) (models.Asset, error) {
 	var (
-		a       models.Asset
-		fromBin *uuid.UUID
+		a                 models.Asset
+		fromBin           *uuid.UUID
+		outSince          *time.Time
+		holder, holderRef string
 	)
-	err := tx.QueryRow(ctx, `SELECT id, item_id, checked_out_from_bin_id FROM wh_assets WHERE asset_tag = $1 FOR UPDATE`, assetTag).
-		Scan(&a.ID, &a.ItemID, &fromBin)
+	err := tx.QueryRow(ctx, `
+		SELECT id, item_id, current_bin_id, disposed_at, checked_out_from_bin_id, checked_out_at, custodian, custodian_ref
+		FROM wh_assets WHERE asset_tag = $1 FOR UPDATE`, assetTag).
+		Scan(&a.ID, &a.ItemID, &a.CurrentBinID, &a.DisposedAt, &fromBin, &outSince, &holder, &holderRef)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
 	if err != nil {
 		return a, err
+	}
+	if a.DisposedAt != nil {
+		return a, &AssetOutError{Tag: assetTag, Disposed: true}
+	}
+	if byPerson && outSince != nil && holderRef != "" {
+		return a, &AssetReturnError{Tag: assetTag, HRHolder: holder}
+	}
+	if byPerson && outSince == nil && a.CurrentBinID != nil && strings.TrimSpace(binCode) == "" {
+		return a, &AssetReturnError{Tag: assetTag}
 	}
 	var binID uuid.UUID
 	if strings.TrimSpace(binCode) != "" {
@@ -150,6 +173,54 @@ func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode
 		return a, s.bus.PublishTx(ctx, tx, events.TypeAssetCheckedIn, map[string]any{"asset_tag": assetTag, "bin_code": binCode}, assetTag)
 	}
 	return a, nil
+}
+
+// AssetReturnError is a return the store cannot take: HR issued the asset to
+// somebody (HRHolder), or it is already in a bin.
+type AssetReturnError struct{ Tag, HRHolder string }
+
+func (e *AssetReturnError) Error() string {
+	if e.HRHolder != "" {
+		return fmt.Sprintf("HR issued %s to %s, so return it in the HR app", e.Tag, e.HRHolder)
+	}
+	return fmt.Sprintf("%s is already in the store", e.Tag)
+}
+
+func (e *AssetReturnError) Unwrap() error { return ErrConflict }
+
+// AssetOut is a tagged asset that has left the store, and who holds it.
+type AssetOut struct {
+	Tag          string    `json:"tag"`
+	SerialNo     *string   `json:"serial_no"`
+	SKU          string    `json:"sku"`
+	Name         string    `json:"name"`
+	Condition    string    `json:"condition"`
+	Department   string    `json:"department"`
+	Custodian    string    `json:"custodian"`
+	IssuedByHR   bool      `json:"issued_by_hr"`
+	CheckedOutAt time.Time `json:"checked_out_at"`
+	// ReturnBin is where a return goes when no bin is named; '' when none is known.
+	ReturnBin string `json:"return_bin"`
+}
+
+// AssetsOut lists what departments and people hold, latest first.
+func (s *Store) AssetsOut(ctx context.Context) ([]AssetOut, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.asset_tag, a.serial_no, i.sku, i.name, a.condition, a.custodian_department, a.custodian,
+			a.custodian_ref <> '', a.checked_out_at, COALESCE(b.code, '')
+		FROM wh_assets a
+		JOIN wh_items i ON i.id = a.item_id
+		LEFT JOIN wh_bins b ON b.id = a.checked_out_from_bin_id
+		WHERE a.checked_out_at IS NOT NULL AND a.disposed_at IS NULL
+		ORDER BY a.checked_out_at DESC, a.asset_tag`)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AssetOut])
+	if out == nil {
+		out = []AssetOut{}
+	}
+	return out, err
 }
 
 type CheckOutAssetInput struct {

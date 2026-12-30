@@ -233,6 +233,7 @@ Called by MES completion handlers or Kafka consumer. Consumption deducts RM from
 | Method | Path | Permission |
 |--------|------|------------|
 | GET/POST | `/api/v1/assets` | `warehouse.view_asset` / `warehouse.add_asset` |
+| GET | `/api/v1/assets/checked-out` | `warehouse.view_asset` |
 | POST | `/api/v1/assets/:tag/check-in` | `warehouse.checkin_asset` |
 | POST | `/api/v1/assets/:tag/check-out` | `warehouse.checkout_asset` |
 | GET | `/api/v1/spare-parts/low-stock` | `warehouse.view_stock` |

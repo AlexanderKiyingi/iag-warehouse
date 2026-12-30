@@ -164,6 +164,14 @@ paths:
           description: Pick cancelled
         "409":
           description: A confirmed pick list cannot be cancelled
+  /api/v1/assets/checked-out:
+    get:
+      summary: Assets out of the store and who holds them
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Assets checked out to a department or a person
   /api/v1/assets/{tag}/check-out:
     post:
       summary: Check out equipment custody
