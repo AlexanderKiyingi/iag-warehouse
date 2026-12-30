@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -35,7 +38,19 @@ func (a *API) withIdempotency(c *gin.Context, fn func() (int, any)) {
 		return
 	}
 	status, resp := fn()
-	_ = a.Store.SaveIdempotency(c.Request.Context(), uid, key, c.FullPath(), status, resp)
+	// Only work that was done is remembered. A refusal (stock short, no bin)
+	// changed nothing, and replaying it would keep refusing after the stock
+	// arrived.
+	if status < http.StatusBadRequest {
+		// The caller may have given up waiting, which cancels its request. That
+		// is exactly when it will ask again, so the save must outlive it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+		defer cancel()
+		if err := a.Store.SaveIdempotency(ctx, uid, key, c.FullPath(), status, resp); err != nil {
+			slog.Error("idempotency key not saved; a repeat of this call would be applied again",
+				"route", c.FullPath(), "key", key, "err", err)
+		}
+	}
 	c.JSON(status, resp)
 }
 
