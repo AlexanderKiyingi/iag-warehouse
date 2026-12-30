@@ -30,6 +30,7 @@ const (
 	TypeProductionOutput   = "warehouse.production.output"
 	TypePickConfirmed      = "warehouse.pick.confirmed"
 	TypeAssetCheckedOut    = "warehouse.asset.checked_out"
+	TypeAssetCheckedIn     = "warehouse.asset.checked_in"
 	TypeAssetDisposed      = "warehouse.asset.disposed"
 	TypeAssetReceived      = "warehouse.asset.received"
 	TypeStockBelowMinimum  = "warehouse.stock.below_minimum"
