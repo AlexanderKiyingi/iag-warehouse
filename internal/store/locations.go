@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -41,13 +42,57 @@ func (s *Store) CreateFacility(ctx context.Context, in CreateFacilityInput) (mod
 		return models.Facility{}, err
 	}
 	var f models.Facility
-	err = s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return f, err
+	}
+	defer tx.Rollback(ctx)
+	if in.Code == "" {
+		if in.Code, err = nextFacilityCode(ctx, tx, in.SiteType); err != nil {
+			return f, err
+		}
+	}
+	err = tx.QueryRow(ctx, `
 		INSERT INTO wh_facilities (code, name, site_type, address, status, department, attrs)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING `+facilityCols,
 		in.Code, in.Name, in.SiteType, in.Address, in.Status, dept, attrsOrEmpty(in.Attrs),
 	).Scan(facilityDest(&f)...)
-	return f, err
+	if err != nil {
+		return f, err
+	}
+	return f, tx.Commit(ctx)
+}
+
+// facilityCodePrefix is what a site's code starts with, by its type.
+func facilityCodePrefix(siteType string) string {
+	switch {
+	case siteType == "fg_warehouse":
+		return "WH-"
+	case strings.HasSuffix(siteType, "_store"):
+		return "ST-"
+	default:
+		return "LOC-"
+	}
+}
+
+// nextFacilityCode is the code of a site saved without one: one above the
+// highest already used for its kind, in any case, so typed codes are passed
+// over. The lock makes a second save wait for this transaction to end, and
+// codes of more than nine digits are left out of the count.
+func nextFacilityCode(ctx context.Context, tx pgx.Tx, siteType string) (string, error) {
+	prefix := facilityCodePrefix(siteType)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('warehouse:facility-code'))`); err != nil {
+		return "", err
+	}
+	var last int64
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(substr(code, $2)::bigint), 0)
+		FROM wh_facilities WHERE code ~* $1`,
+		"^"+prefix+"[0-9]{1,9}$", len(prefix)+1).Scan(&last); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s%04d", prefix, last+1), nil
 }
 
 // CreateFacilityInput carries the site's own properties. Address and status

@@ -22,6 +22,7 @@ func (a *API) ListFacilities(c *gin.Context) {
 
 func (a *API) CreateFacility(c *gin.Context) {
 	var body struct {
+		// Code may be blank: the store gives the site the next one.
 		Code     string `json:"code"`
 		Name     string `json:"name"`
 		SiteType string `json:"site_type"`
@@ -31,8 +32,8 @@ func (a *API) CreateFacility(c *gin.Context) {
 		Department string         `json:"department"`
 		Attrs      map[string]any `json:"attrs"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Code == "" || body.Name == "" || body.SiteType == "" {
-		badRequest(c, "code, name, and site_type are required")
+	if err := c.ShouldBindJSON(&body); err != nil || body.Name == "" || body.SiteType == "" {
+		badRequest(c, "name and site_type are required")
 		return
 	}
 	if body.Status != "" && !models.ValidFacilityStatus(body.Status) {
@@ -45,7 +46,7 @@ func (a *API) CreateFacility(c *gin.Context) {
 	}
 	a.withIdempotency(c, func() (int, any) {
 		f, err := a.Store.CreateFacility(c.Request.Context(), store.CreateFacilityInput{
-			Code:       body.Code,
+			Code:       strings.TrimSpace(body.Code),
 			Name:       body.Name,
 			SiteType:   body.SiteType,
 			Address:    body.Address,
