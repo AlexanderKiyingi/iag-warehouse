@@ -173,6 +173,8 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 			return c.handleMESCompleted(ctx, eventType, data)
 		}
 		return c.handleMESBackflush(ctx, eventType, data)
+	case "mes.asset.created", "mes.asset.updated":
+		return c.handleMachine(ctx, eventType, data)
 	case "scm.intake.received", "scm.batch.received":
 		return c.handleSCMIntake(ctx, data)
 	case "qc.coa.issued":
