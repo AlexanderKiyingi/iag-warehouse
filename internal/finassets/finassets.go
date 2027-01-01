@@ -57,16 +57,30 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 
 // Taken says whether Finance already has an asset with this tag, in any state.
 func (c *Client) Taken(ctx context.Context, tag string) (bool, error) {
+	status, err := c.Status(ctx, tag)
+	return status != "", err
+}
+
+// Status is the state of Finance's asset with this number, "" when it has none.
+func (c *Client) Status(ctx context.Context, ref string) (string, error) {
 	var out struct {
-		Items *[]json.RawMessage `json:"items"`
+		Items *[]struct {
+			Status string `json:"status"`
+		} `json:"items"`
 	}
-	if err := c.get(ctx, "/v1/fixed-assets/options?ref="+url.QueryEscape(tag), &out); err != nil {
-		return false, err
+	if err := c.get(ctx, "/v1/fixed-assets/options?ref="+url.QueryEscape(ref), &out); err != nil {
+		return "", err
 	}
 	if out.Items == nil {
-		return false, fmt.Errorf("finance's answer has no items")
+		return "", fmt.Errorf("finance's answer has no items")
 	}
-	return len(*out.Items) > 0, nil
+	if len(*out.Items) == 0 {
+		return "", nil
+	}
+	if s := (*out.Items)[0].Status; s != "" {
+		return s, nil
+	}
+	return "unknown", nil
 }
 
 // UnderConstructionOn says whether Finance has assets under construction

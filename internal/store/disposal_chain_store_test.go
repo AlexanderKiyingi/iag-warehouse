@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,7 +59,7 @@ func requestDisposal(t *testing.T, s *Store, ctx context.Context, proceeds float
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag := "DSP-T-" + sfx
+	tag := strings.ToUpper("DSP-T-" + sfx)
 	if _, err := s.CreateAsset(ctx, tag, nil, item.ID, nil, "good", nil); err != nil {
 		t.Fatal(err)
 	}

@@ -49,12 +49,12 @@ var staffStockClasses = []string{"consumable", "equipment"}
 func (s *Store) StaffCatalogue(ctx context.Context, department string) (StaffCatalogue, error) {
 	out := StaffCatalogue{Assets: []StaffCatalogueAsset{}, Stock: []StaffCatalogueStock{}}
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.asset_tag, a.serial_no, i.sku, i.name, i.material_class, COALESCE(b.code, ''), a.condition
+		SELECT a.asset_tag, a.serial_no, COALESCE(i.sku, ''), `+assetName+` AS name, COALESCE(i.material_class, 'equipment'), COALESCE(b.code, ''), a.condition
 		FROM wh_assets a
-		JOIN wh_items i ON i.id = a.item_id
+		LEFT JOIN wh_items i ON i.id = a.item_id
 		JOIN wh_bins b ON b.id = a.current_bin_id
-		WHERE a.disposed_at IS NULL AND a.checked_out_at IS NULL AND i.status IN ('active', 'restricted')
-		ORDER BY i.name, a.asset_tag`)
+		WHERE a.disposed_at IS NULL AND a.checked_out_at IS NULL AND (i.id IS NULL OR i.status IN ('active', 'restricted'))
+		ORDER BY name, a.asset_tag`)
 	if err != nil {
 		return out, err
 	}
@@ -245,9 +245,9 @@ func (s *Store) IssueToStaff(ctx context.Context, in StaffIssueInput) (StaffIssu
 		}
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT a.asset_tag, a.serial_no, i.sku, i.name, i.material_class, COALESCE(b.code, ''), a.condition
-		FROM wh_assets a JOIN wh_items i ON i.id = a.item_id LEFT JOIN wh_bins b ON b.id = a.checked_out_from_bin_id
-		WHERE a.asset_tag = ANY($1) ORDER BY i.name, a.asset_tag`, in.Tags)
+		SELECT a.asset_tag, a.serial_no, COALESCE(i.sku, ''), `+assetName+` AS name, COALESCE(i.material_class, 'equipment'), COALESCE(b.code, ''), a.condition
+		FROM wh_assets a LEFT JOIN wh_items i ON i.id = a.item_id LEFT JOIN wh_bins b ON b.id = a.checked_out_from_bin_id
+		WHERE a.asset_tag = ANY($1) ORDER BY name, a.asset_tag`, in.Tags)
 	if err != nil {
 		return res, err
 	}
