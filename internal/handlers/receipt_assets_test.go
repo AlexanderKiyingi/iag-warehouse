@@ -29,6 +29,16 @@ func (f fakeTags) UnderConstructionOn(context.Context) (bool, error) { return f.
 
 func (f fakeTags) Taken(_ context.Context, tag string) (bool, error) { return tag == f.taken, f.err }
 
+func (f fakeTags) Status(_ context.Context, ref string) (string, error) {
+	if ref == "GONE" {
+		return "disposed", nil
+	}
+	if ref == f.taken {
+		return "active", f.err
+	}
+	return "", f.err
+}
+
 // Posting a machine asks Finance about its tag first, and posts nothing unless
 // Finance answers that it is free. Requires WAREHOUSE_TEST_DB.
 func TestPostReceiptChecksTagsWithFinance(t *testing.T) {

@@ -14,44 +14,6 @@ import (
 	"iag-warehouse/backend/internal/models"
 )
 
-func (s *Store) ListAssets(ctx context.Context) ([]models.Asset, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, asset_tag, serial_no, item_id, current_bin_id, condition, book_value_ref, attrs, disposed_at, created_at, updated_at
-		FROM wh_assets ORDER BY asset_tag`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []models.Asset
-	for rows.Next() {
-		var a models.Asset
-		if err := rows.Scan(&a.ID, &a.AssetTag, &a.SerialNo, &a.ItemID, &a.CurrentBinID, &a.Condition, &a.BookValueRef, &a.Attrs, &a.DisposedAt, &a.CreatedAt, &a.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) CreateAsset(ctx context.Context, assetTag string, serialNo *string, itemID uuid.UUID, binCode *string, condition string, attrs map[string]any) (models.Asset, error) {
-	var binID *uuid.UUID
-	if binCode != nil && *binCode != "" {
-		bin, _, err := s.GetBinByCode(ctx, *binCode)
-		if err != nil {
-			return models.Asset{}, err
-		}
-		binID = &bin.ID
-	}
-	var a models.Asset
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO wh_assets (asset_tag, serial_no, item_id, current_bin_id, condition, attrs)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, asset_tag, serial_no, item_id, current_bin_id, condition, book_value_ref, attrs, disposed_at, created_at, updated_at`,
-		assetTag, serialNo, itemID, binID, condition, attrsOrEmpty(attrs),
-	).Scan(&a.ID, &a.AssetTag, &a.SerialNo, &a.ItemID, &a.CurrentBinID, &a.Condition, &a.BookValueRef, &a.Attrs, &a.DisposedAt, &a.CreatedAt, &a.UpdatedAt)
-	return a, err
-}
-
 func (s *Store) GetAssetByTag(ctx context.Context, tag string) (models.Asset, error) {
 	var a models.Asset
 	err := s.pool.QueryRow(ctx, `
@@ -158,7 +120,7 @@ func (s *Store) checkInAssetTx(ctx context.Context, tx pgx.Tx, assetTag, binCode
 	refType := refType("asset")
 	_, err = s.insertMovementTx(ctx, tx, movementInput{
 		MovementType: models.MovementAssetCheckin,
-		ItemID:       &a.ItemID,
+		ItemID:       a.ItemID,
 		ToBinID:      &binID,
 		Qty:          1,
 		RefType:      refType,
@@ -206,10 +168,10 @@ type AssetOut struct {
 // AssetsOut lists what departments and people hold, latest first.
 func (s *Store) AssetsOut(ctx context.Context) ([]AssetOut, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT a.asset_tag, a.serial_no, i.sku, i.name, a.condition, a.custodian_department, a.custodian,
+		SELECT a.asset_tag, a.serial_no, COALESCE(i.sku, ''), `+assetName+`, a.condition, a.custodian_department, a.custodian,
 			a.custodian_ref <> '', a.checked_out_at, COALESCE(b.code, '')
 		FROM wh_assets a
-		JOIN wh_items i ON i.id = a.item_id
+		LEFT JOIN wh_items i ON i.id = a.item_id
 		LEFT JOIN wh_bins b ON b.id = a.checked_out_from_bin_id
 		WHERE a.checked_out_at IS NOT NULL AND a.disposed_at IS NULL
 		ORDER BY a.checked_out_at DESC, a.asset_tag`)
@@ -314,7 +276,7 @@ func (s *Store) checkOutAssetTx(ctx context.Context, tx pgx.Tx, in CheckOutAsset
 	}
 	_, err = s.insertMovementTx(ctx, tx, movementInput{
 		MovementType: models.MovementAssetCheckout,
-		ItemID:       &a.ItemID,
+		ItemID:       a.ItemID,
 		FromBinID:    fromBinID,
 		Qty:          1,
 		RefType:      refType,
@@ -335,13 +297,13 @@ func (s *Store) checkOutAssetTx(ctx context.Context, tx pgx.Tx, in CheckOutAsset
 		if in.CustodianRef != "" {
 			data["custodian_ref"] = in.CustodianRef
 		}
-		// What it is, and whether it came in as a fixed asset (migration 056):
+		// What it is, and whether Finance has it as a fixed asset under this tag:
 		// Maintenance installs those, not every drill it is lent.
 		var sku, name, serial string
 		var fixed bool
 		if err := tx.QueryRow(ctx, `
-			SELECT i.sku, i.name, COALESCE(w.serial_no, ''), w.receipt_line_id IS NOT NULL
-			FROM wh_assets w JOIN wh_items i ON i.id = w.item_id WHERE w.id = $1`, a.ID).Scan(&sku, &name, &serial, &fixed); err != nil {
+			SELECT COALESCE(i.sku, ''), `+assetName+`, COALESCE(a.serial_no, ''), COALESCE(a.finance_asset_ref = a.asset_tag, false)
+			FROM wh_assets a LEFT JOIN wh_items i ON i.id = a.item_id WHERE a.id = $1`, a.ID).Scan(&sku, &name, &serial, &fixed); err != nil {
 			return a, err
 		}
 		data["sku"], data["item_name"], data["serial_no"], data["fixed_asset"] = sku, name, serial, fixed
@@ -448,7 +410,10 @@ func (s *Store) ListSparePartsByAsset(ctx context.Context, assetTag string) ([]m
 	if err != nil {
 		return nil, err
 	}
-	item, err := s.GetItem(ctx, a.ItemID)
+	if a.ItemID == nil {
+		return []models.Item{}, nil
+	}
+	item, err := s.GetItem(ctx, *a.ItemID)
 	if err != nil {
 		return nil, err
 	}

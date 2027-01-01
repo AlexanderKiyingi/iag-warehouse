@@ -21,6 +21,8 @@ type API struct {
 // AssetTags is what Stores asks Finance about assets.
 type AssetTags interface {
 	Taken(ctx context.Context, tag string) (bool, error)
+	// Status is the state of Finance's asset with this number, "" when it has none.
+	Status(ctx context.Context, ref string) (string, error)
 	// UnderConstructionOn says whether Finance takes assets not yet in service.
 	UnderConstructionOn(ctx context.Context) (bool, error)
 }

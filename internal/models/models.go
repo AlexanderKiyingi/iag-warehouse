@@ -370,7 +370,7 @@ type Asset struct {
 	ID           uuid.UUID      `json:"id"`
 	AssetTag     string         `json:"asset_tag"`
 	SerialNo     *string        `json:"serial_no,omitempty"`
-	ItemID       uuid.UUID      `json:"item_id"`
+	ItemID       *uuid.UUID     `json:"item_id"` // null: not a stock item
 	CurrentBinID *uuid.UUID     `json:"current_bin_id,omitempty"`
 	Condition    string         `json:"condition"`
 	BookValueRef *string        `json:"book_value_ref,omitempty"`

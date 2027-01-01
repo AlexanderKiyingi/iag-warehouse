@@ -35,36 +35,6 @@ func (a *API) ListAssetsOut(c *gin.Context) {
 	ok(c, gin.H{"items": items})
 }
 
-func (a *API) CreateAsset(c *gin.Context) {
-	var body struct {
-		AssetTag  string         `json:"asset_tag"`
-		SerialNo  string         `json:"serial_no"`
-		ItemID    string         `json:"item_id"`
-		BinCode   string         `json:"bin_code"`
-		Condition string         `json:"condition"`
-		Attrs     map[string]any `json:"attrs"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.AssetTag == "" || body.ItemID == "" {
-		badRequest(c, "asset_tag and item_id are required")
-		return
-	}
-	itemID, err := uuid.Parse(body.ItemID)
-	if err != nil {
-		badRequest(c, "invalid item_id")
-		return
-	}
-	if body.Condition == "" {
-		body.Condition = "good"
-	}
-	a.withIdempotency(c, func() (int, any) {
-		asset, err := a.Store.CreateAsset(c.Request.Context(), body.AssetTag, strPtr(body.SerialNo), itemID, strPtr(body.BinCode), body.Condition, body.Attrs)
-		if err != nil {
-			return http.StatusInternalServerError, gin.H{"error": err.Error()}
-		}
-		return http.StatusCreated, asset
-	})
-}
-
 // CheckInAsset puts an asset back into a bin. bin_code may be left out: the
 // asset then goes back to the bin it was checked out from. A person cannot
 // return what HR issued (409); HR does that through its own sign-in.

@@ -77,17 +77,18 @@ func (s *Store) CountPendingDisposals(ctx context.Context) (int, error) {
 // executeDisposalTx retires the asset, posts the disposal movement, and emits
 // warehouse.asset.disposed — shared by the immediate path and final approval.
 func (s *Store) executeDisposalTx(ctx context.Context, tx pgx.Tx, disposalID uuid.UUID, actorID *uuid.UUID) error {
-	var assetID, itemID uuid.UUID
-	var currentBinID *uuid.UUID
+	var assetID uuid.UUID
+	var itemID, currentBinID *uuid.UUID
+	var financeRef *string
 	var assetTag, method, reason, currency, gatePass, authorizedBy string
 	var proceeds float64
 	var bookValue *float64
 	err := tx.QueryRow(ctx, `
 		SELECT d.asset_tag, d.method, d.reason, d.proceeds, d.currency, d.book_value, d.gate_pass_no, d.authorized_by,
-		       a.id, a.item_id, a.current_bin_id
+		       a.id, a.item_id, a.current_bin_id, a.finance_asset_ref
 		FROM wh_asset_disposals d JOIN wh_assets a ON a.id = d.asset_id
 		WHERE d.id = $1 FOR UPDATE`, disposalID,
-	).Scan(&assetTag, &method, &reason, &proceeds, &currency, &bookValue, &gatePass, &authorizedBy, &assetID, &itemID, &currentBinID)
+	).Scan(&assetTag, &method, &reason, &proceeds, &currency, &bookValue, &gatePass, &authorizedBy, &assetID, &itemID, &currentBinID, &financeRef)
 	if err != nil {
 		return err
 	}
@@ -102,7 +103,7 @@ func (s *Store) executeDisposalTx(ctx context.Context, tx pgx.Tx, disposalID uui
 	}
 	if _, err := s.insertMovementTx(ctx, tx, movementInput{
 		MovementType: models.MovementAssetDispose,
-		ItemID:       &itemID,
+		ItemID:       itemID,
 		FromBinID:    currentBinID,
 		Qty:          1,
 		RefType:      refType("asset_disposal"),
@@ -114,14 +115,20 @@ func (s *Store) executeDisposalTx(ctx context.Context, tx pgx.Tx, disposalID uui
 	}
 
 	if s.bus != nil && s.bus.Enabled() {
-		sku, err := s.getItemSKU(ctx, tx, itemID)
-		if err != nil {
-			return err
+		var sku, item string
+		if itemID != nil {
+			if sku, err = s.getItemSKU(ctx, tx, *itemID); err != nil {
+				return err
+			}
+			item = itemID.String()
 		}
 		data := map[string]any{
-			"asset_tag": assetTag, "item_id": itemID.String(), "sku": sku, "method": method,
+			"asset_tag": assetTag, "item_id": item, "sku": sku, "method": method,
 			"reason": reason, "proceeds": proceeds, "currency": currency,
 			"gate_pass_no": gatePass, "authorized_by": authorizedBy,
+		}
+		if financeRef != nil {
+			data["finance_asset_ref"] = *financeRef
 		}
 		if bookValue != nil {
 			data["book_value"] = *bookValue

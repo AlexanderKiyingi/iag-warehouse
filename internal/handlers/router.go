@@ -136,7 +136,8 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 
 		v1.GET("/assets", appmw.RequirePermission("warehouse.view_asset"), api.ListAssets)
 		v1.GET("/assets/checked-out", appmw.RequirePermission("warehouse.view_asset"), api.ListAssetsOut)
-		v1.POST("/assets", appmw.RequirePermission("warehouse.add_asset"), api.CreateAsset)
+		// Adding and editing assets, and what Finance says about them.
+		registerAssetRecordRoutes(v1, api)
 		v1.POST("/assets/:tag/check-in", appmw.RequireServiceOrPermission("warehouse.checkin_asset"), api.CheckInAsset)
 		v1.POST("/assets/:tag/check-out", appmw.RequireServiceOrPermission("warehouse.checkout_asset"), api.CheckOutAsset)
 		// Issuing to a person: HR's "Issue items" (iag-erp staff items).

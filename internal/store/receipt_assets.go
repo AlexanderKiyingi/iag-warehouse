@@ -37,7 +37,10 @@ func lineIsAssetSQL(base string) string {
 }
 
 // A tag goes into web addresses and onto labels.
-var assetTagShape = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._-]{0,63}$`)
+var (
+	moneyShape    = regexp.MustCompile(`^\d{1,15}(\.\d{1,2})?$`)
+	assetTagShape = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._-]{0,63}$`)
+)
 
 // NormalizeAssetTag upper-cases a tag, as Finance's are, and checks its shape.
 func NormalizeAssetTag(tag string) (string, error) {
@@ -167,8 +170,8 @@ func (s *Store) receiveAssetsTx(ctx context.Context, tx pgx.Tx, h receiptHeader,
 		}
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `
-			INSERT INTO wh_assets (asset_tag, serial_no, item_id, current_bin_id, condition, attrs, receipt_line_id)
-			VALUES ($1, $2, $3, $4, 'good', $5, $6) RETURNING id`,
+			INSERT INTO wh_assets (asset_tag, serial_no, item_id, current_bin_id, condition, attrs, receipt_line_id, finance_state, finance_asset_ref, finance_at)
+			VALUES ($1, $2, $3, $4, 'good', $5, $6, 'claimed', $1, NOW()) RETURNING id`,
 			u.Tag, serial, l.itemID, l.binID, map[string]any{"receipt_no": h.no, "po_id": h.poID}, l.id).Scan(&id)
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: tag %s is already on another asset in Stores", ErrConflict, u.Tag)
