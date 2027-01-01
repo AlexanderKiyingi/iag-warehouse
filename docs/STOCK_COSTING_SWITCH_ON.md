@@ -19,6 +19,12 @@ value, worked out from each item's **average cost**, and Finance books it:
 | Materials used in production | 1450 Work in progress | 1400 Inventory |
 | Goods made in production | 1400 Inventory | 1450 Work in progress |
 
+The account numbers above are the ones Finance ships with. Finance books to
+whatever **Settings, System accounts** says, and production differs: Inventory
+is **1250** there, and 1400 is "Tax Claimable Accounts". Before switching on,
+Finance must check the accounts set for Inventory, Work in progress, Goods
+received not invoiced, Cost of goods sold and Landed costs not yet billed.
+
 Average cost is the only method. The warehouse does not do FIFO or LIFO.
 
 ## Two switches, both needed
@@ -48,7 +54,7 @@ the switch stays unbooked.
    quantity and unit cost of each. They are received again after the switch,
    because only a receipt with a unit cost, made while costing is on, gives an
    item its cost. Left as they are, they would leave the warehouse at zero.
-4. **Agree the opening balance.** Account 1400 in Finance should equal the
+4. **Agree the opening balance.** The Inventory account in Finance should equal the
    warehouse's stock value just before the switch. Post one journal for the
    difference.
 5. **Stop entering stock documents in the Finance app.** Finance must confirm
@@ -66,10 +72,10 @@ Pick a quiet time, with no stock moving.
 1. Set the warehouse switch and wait for it to redeploy.
 2. Set the Finance switch straight after, and wait for it to redeploy.
 3. Receive the items from step 3 above: counted quantity, with a unit cost.
-   This debits 1400 and credits 2150. No supplier bill will follow, so Finance
+   This debits Inventory and credits 2150. No supplier bill will follow, so Finance
    moves that amount from 2150 to opening balances with one journal.
 4. Issue one unit of a cheap item. Finance should show a journal: debit 5000,
-   credit 1400, for the item's average cost.
+   credit Inventory, for the item's average cost.
 
 ## Switching off
 
