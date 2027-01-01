@@ -232,6 +232,10 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 		v1.POST("/putaway-rules", appmw.RequirePermission("warehouse.change_putaway"), api.CreatePutawayRule)
 		v1.PATCH("/putaway-rules/:id", appmw.RequirePermission("warehouse.change_putaway"), api.UpdatePutawayRule)
 		v1.DELETE("/putaway-rules/:id", appmw.RequirePermission("warehouse.change_putaway"), api.DeletePutawayRule)
+		// Stock routes: read with the putaway rules, changed with them. No delete: a route is set inactive.
+		v1.GET("/stock-routes", appmw.RequirePermission("warehouse.view_putaway"), api.ListStockRoutes)
+		v1.POST("/stock-routes", appmw.RequirePermission("warehouse.change_putaway"), api.CreateStockRoute)
+		v1.PATCH("/stock-routes/:id", appmw.RequirePermission("warehouse.change_putaway"), api.UpdateStockRoute)
 		v1.POST("/putaway/resolve", appmw.RequirePermission("warehouse.view_putaway"), api.ResolvePutaway)
 
 		v1.GET("/replenishment-levels", appmw.RequirePermission("warehouse.view_replen"), api.ListReplenLevels)
