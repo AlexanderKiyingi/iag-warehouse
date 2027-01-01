@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alvor-technologies/iag-platform-go/uom"
+	"log"
 	"strconv"
 	"strings"
 
@@ -51,6 +52,8 @@ type CreateReceiptInput struct {
 	// Currency of the lines' unit costs, and the event the goods receipt came
 	// in on; both "" on a receipt typed in here.
 	Currency, GRNEventID string
+	// FXRateToBase is what one unit of Currency is worth; 0 = not known.
+	FXRateToBase float64
 }
 
 // receiptReadCols selects a receipt plus its computed monetary value (Σ of the
@@ -93,10 +96,10 @@ func (s *Store) CreateReceipt(ctx context.Context, in CreateReceiptInput) (model
 
 	var receipt models.Receipt
 	err = tx.QueryRow(ctx, `
-		INSERT INTO wh_receipts (receipt_no, receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by, currency, grn_event_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO wh_receipts (receipt_no, receipt_type, source_ref, grn_id, po_id, supplier, received_by, notes, created_by, currency, grn_event_id, fx_rate_to_base)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12::numeric, 0))
 		RETURNING id, receipt_no, receipt_type, status, source_ref, grn_id, po_id, supplier, received_by, notes, posted_at, created_by, created_at, updated_at`,
-		receiptNo, in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy, strings.ToUpper(strings.TrimSpace(in.Currency)), in.GRNEventID,
+		receiptNo, in.ReceiptType, in.SourceRef, in.GRNID, in.POID, in.Supplier, in.ReceivedBy, in.Notes, in.CreatedBy, strings.ToUpper(strings.TrimSpace(in.Currency)), in.GRNEventID, in.FXRateToBase,
 	).Scan(&receipt.ID, &receipt.ReceiptNo, &receipt.ReceiptType, &receipt.Status, &receipt.SourceRef, &receipt.GRNID, &receipt.POID, &receipt.Supplier, &receipt.ReceivedBy, &receipt.Notes, &receipt.PostedAt, &receipt.CreatedBy, &receipt.CreatedAt, &receipt.UpdatedAt)
 	if err != nil {
 		return receipt, err
@@ -242,9 +245,10 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 	}
 	defer tx.Rollback(ctx)
 
-	var status string
+	var status, currency string
 	var grnID *string
-	err = tx.QueryRow(ctx, `SELECT status, grn_id FROM wh_receipts WHERE id = $1 FOR UPDATE`, receiptID).Scan(&status, &grnID)
+	var fxRate *float64
+	err = tx.QueryRow(ctx, `SELECT status, grn_id, currency, fx_rate_to_base::float8 FROM wh_receipts WHERE id = $1 FOR UPDATE`, receiptID).Scan(&status, &grnID, &currency, &fxRate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return models.Receipt{}, ErrNotFound
 	}
@@ -309,6 +313,19 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		return models.Receipt{}, err
 	}
 
+	// Stock is valued in the base currency. A price in another one is converted,
+	// or left out when nobody said what the currency is worth: 5 dollars must
+	// never be averaged in as 5 shillings.
+	toBase := 1.0
+	if s.baseCurrency != "" && currency != "" && !strings.EqualFold(currency, s.baseCurrency) {
+		toBase = 0
+		if fxRate != nil {
+			toBase = *fxRate
+		} else if s.costingEnabled {
+			log.Printf("WARNING warehouse: receipt %s is priced in %s with no rate to %s: its cost is left out of stock value", receiptID, currency, s.baseCurrency)
+		}
+	}
+
 	refType := refType("receipt")
 	var eventLines []map[string]any
 	for _, l := range lines {
@@ -329,7 +346,7 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 		// Recompute moving-average cost BEFORE applying this line's quantity, so
 		// on-hand reflects the pre-receipt balance (no-op when costing is off or
 		// the line is unpriced).
-		cost, err := s.applyReceiptCostTx(ctx, tx, l.itemID, l.qty, l.unitCost, receiptID.String())
+		cost, err := s.applyReceiptCostTx(ctx, tx, l.itemID, l.qty, l.unitCost*toBase, receiptID.String())
 		if err != nil {
 			return models.Receipt{}, err
 		}
@@ -367,6 +384,11 @@ func (s *Store) PostReceipt(ctx context.Context, receiptID uuid.UUID, actorID *u
 	_, err = tx.Exec(ctx, `UPDATE wh_receipts SET status = 'posted', posted_at = NOW(), updated_at = NOW() WHERE id = $1`, receiptID)
 	if err != nil {
 		return models.Receipt{}, err
+	}
+	if sourceDocType != "" {
+		if err := s.applyWaitingLandedCostsTx(ctx, tx, *grnID); err != nil {
+			return models.Receipt{}, err
+		}
 	}
 
 	if s.bus != nil && s.bus.Enabled() {
@@ -452,7 +474,10 @@ func UnmatchedGRNNotes(grnID string, unmatched []UnmatchedGRNLine) string {
 }
 
 // GRNSource is what procurement's event says of the receipt as a whole.
-type GRNSource struct{ EventID, Currency string }
+type GRNSource struct {
+	EventID, Currency string
+	FXRateToBase      float64 // 0 = not said
+}
 
 // CreateDraftReceiptFromGRNEvent raises the draft receipt for a posted GRN,
 // once per GRN. Lines the consumer could not match are listed in its notes
@@ -482,6 +507,8 @@ func (s *Store) CreateDraftReceiptFromGRNEvent(ctx context.Context, grnID string
 		Lines:       lines,
 		Currency:    src.Currency,
 		GRNEventID:  src.EventID,
+
+		FXRateToBase: src.FXRateToBase,
 	})
 	if err != nil {
 		return r, err

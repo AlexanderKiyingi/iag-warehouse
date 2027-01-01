@@ -46,6 +46,10 @@ const (
 	// TypeDepartmentTransferred: stock moved from one department to another
 	// in place (migration 043).
 	TypeDepartmentTransferred = "warehouse.department_transfer.completed"
+
+	// TypeLandedCostApplied: what became of a landed cost, per goods receipt
+	// (migration 061). Finance books its figures.
+	TypeLandedCostApplied = "warehouse.landed_cost.applied"
 )
 
 type PlatformEvent struct {

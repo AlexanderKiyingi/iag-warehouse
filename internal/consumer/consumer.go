@@ -165,6 +165,10 @@ func (c *Consumer) dispatch(ctx context.Context, eventType string, data map[stri
 		return c.handleGRNPosted(ctx, data)
 	case "procurement.return.posted":
 		return c.handleReturnPosted(ctx, data)
+	case "procurement.landed_cost.posted":
+		return c.handleLandedCostPosted(ctx, data)
+	case "procurement.landed_cost.cancelled":
+		return c.handleLandedCostCancelled(ctx, data)
 	case "mes.wetmill.completed", "mes.drying.completed", "mes.drymill.completed":
 		if !c.cfg.AutoMESProductionPost {
 			return nil
@@ -271,7 +275,7 @@ func (c *Consumer) handleGRNPosted(ctx context.Context, data map[string]any) err
 		return nil
 	}
 	currency, _ := strField(data, "currency")
-	src := store.GRNSource{EventID: eventID(ctx), Currency: currency}
+	src := store.GRNSource{EventID: eventID(ctx), Currency: currency, FXRateToBase: numField(data, "fx_rate_to_base")}
 	linesRaw, ok := data["lines"].([]any)
 	if services, _ := data["services"].([]any); len(linesRaw) == 0 && len(services) > 0 {
 		return nil // work, not goods: nothing arrives at the warehouse
