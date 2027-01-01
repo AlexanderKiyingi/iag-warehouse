@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 
 	platformevents "github.com/alvor-technologies/iag-platform-go/events"
 
@@ -33,11 +34,19 @@ func (c *Consumer) handleLandedCostPosted(ctx context.Context, data map[string]a
 		lines, _ := r["lines"].([]any)
 		for _, rawLine := range lines {
 			m, _ := rawLine.(map[string]any)
+			sku, _ := strField(m, "sku")
+			// Money travels as text ("47000.00"). An amount that cannot be read
+			// must reach a person: skipped, the cost would quietly be nowhere.
 			amount := numField(m, "amount")
+			if text, ok := strField(m, "amount"); ok {
+				var err error
+				if amount, err = strconv.ParseFloat(text, 64); err != nil {
+					return platformevents.Permanent(fmt.Errorf("landed cost %s: the amount %q for %s is not a number", no, text, sku))
+				}
+			}
 			if amount < 0.005 {
 				continue
 			}
-			sku, _ := strField(m, "sku")
 			l := store.LandedCostLine{SKU: sku, Amount: amount}
 			if sku != "" {
 				id, err := c.store.GetItemIDBySKU(ctx, sku)

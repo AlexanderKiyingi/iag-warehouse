@@ -2,6 +2,8 @@ package consumer
 
 import (
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,7 +79,8 @@ func (e *returnsEnv) want(ref string, avg float64, outcomes ...string) {
 }
 
 func (e *returnsEnv) line(amount float64) map[string]any {
-	return map[string]any{"sku": e.sku, "amount": amount}
+	// As procurement sends it: money is text.
+	return map[string]any{"sku": e.sku, "amount": strconv.FormatFloat(amount, 'f', 2, 64)}
 }
 
 func (e *returnsEnv) postReceipt(r models.Receipt) {
@@ -162,8 +165,19 @@ func TestLandedCostForAnItemNotReceived(t *testing.T) {
 	e, grn := landedEnv(t)
 	ref := uuid.NewString()
 	e.postReceipt(e.grnEvent(grn, "UGX", 100, map[string]any{"qty": 10.0}))
-	e.landed("posted", ref, grn, e.line(50), map[string]any{"sku": "NO-SUCH", "amount": 7.0})
+	e.landed("posted", ref, grn, e.line(50), map[string]any{"sku": "NO-SUCH", "amount": "7.00"})
 	e.want(ref, 105, "applied 50.00 0.00 7.00")
+}
+
+// An amount nobody can read goes to a person, not into thin air.
+func TestLandedCostWithAnUnreadableAmount(t *testing.T) {
+	e, grn := landedEnv(t)
+	err := e.c.handle(e.ctx, platformevents.Envelope{ID: uuid.NewString(), Type: "procurement.landed_cost.posted", Data: map[string]any{
+		"landed_cost_id": uuid.NewString(), "receipts": []any{map[string]any{"grn_id": grn, "lines": []any{map[string]any{"sku": e.sku, "amount": "a lot"}}}}}})
+	var permanent *platformevents.PermanentError
+	if !errors.As(err, &permanent) {
+		t.Fatalf("got %v, want it sent to the dead letters", err)
+	}
 }
 
 // Five dollars is not five shillings.
