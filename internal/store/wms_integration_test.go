@@ -381,6 +381,49 @@ func TestCountWorkflowEnforcesSeparateApprover(t *testing.T) {
 	}
 }
 
+// TestCountKeepsStockMovedAroundIt: what moved before the line was counted is
+// not a difference, and what moved after it survives the approval.
+func TestCountKeepsStockMovedAroundIt(t *testing.T) {
+	s, ctx := testPool(t)
+	f := newFixture(t, s, ctx)
+	f.seed(t, s, ctx, f.bulkBin.Code, 100, 5)
+	move := func(qty float64) {
+		t.Helper()
+		if _, err := s.CreateTransfer(ctx, CreateTransferInput{Lines: []TransferLineInput{{
+			ItemID: f.item.ID, Qty: qty, FromBinCode: f.bulkBin.Code, ToBinCode: f.pickBin.Code,
+		}}}); err != nil {
+			t.Fatalf("move %v: %v", qty, err)
+		}
+	}
+
+	task, err := s.CreateCountTask(ctx, CountTaskInput{ScopeType: models.CountScopeBin, ScopeRef: f.bulkBin.Code, Blind: true})
+	if err != nil {
+		t.Fatalf("create count: %v", err)
+	}
+	line := task.Lines[0]
+	move(20) // the bin should now hold 80
+	if _, err := s.RecordCount(ctx, task.ID, line.ID, 78, nil, nil); err != nil {
+		t.Fatalf("record count: %v", err)
+	}
+	move(30)
+	review, err := s.SubmitCountTask(ctx, task.ID, nil)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got := review.Lines[0].VarianceQty; got != -2 {
+		t.Errorf("variance = %v, want -2", got)
+	}
+	if _, err := s.SetCountLineStatus(ctx, task.ID, line.ID, models.CountLineAccepted, nil); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if _, err := s.ApproveCountTask(ctx, task.ID, nil, false); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if qty, _ := binQty(t, s, ctx, f.item.ID, f.bulkBin.Code); qty != 48 {
+		t.Errorf("on hand = %v, want 48 (100 - 20 - 30, less the 2 missing)", qty)
+	}
+}
+
 // TestHandlingUnitCannotOverclaimBinStock pins the one invariant the licence-plate
 // design depends on: two plates in a bin cannot both claim the same sack.
 func TestHandlingUnitCannotOverclaimBinStock(t *testing.T) {

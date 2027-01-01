@@ -49,10 +49,10 @@ func scanCountTask(row pgx.Row) (models.CountTask, error) {
 	return t, err
 }
 
-// CreateCountTask snapshots the scope into count lines. The snapshot is taken
-// once, at creation: a count is a claim about a moment, and re-reading system
-// quantities at approval time would quietly absorb every movement that happened
-// while the counter was walking the aisle.
+// CreateCountTask snapshots the scope into count lines. The snapshot says what
+// to go and count; the quantity each count is compared with is read when the
+// line is counted (RecordCount). Re-reading it at approval instead would quietly
+// absorb every movement that happened while the counter was walking the aisle.
 func (s *Store) CreateCountTask(ctx context.Context, in CountTaskInput) (models.CountTask, error) {
 	scopeRef := strings.TrimSpace(in.ScopeRef)
 	switch in.ScopeType {
@@ -252,6 +252,10 @@ func (s *Store) ListCountTasks(ctx context.Context, status string, limit int) ([
 // writable more than once while the task is open: a recount is a normal event,
 // and forcing a correction to go through an administrator is how people learn to
 // write the number they think you want.
+//
+// The system quantity is read again here: the count is compared with what the
+// bin should hold at the moment it is counted, so stock that moved between
+// raising the sheet and reaching the bin is not reported as a difference.
 func (s *Store) RecordCount(ctx context.Context, taskID, lineID uuid.UUID, countedQty float64, note *string, actorID *uuid.UUID) (models.CountLine, error) {
 	if countedQty < 0 {
 		return models.CountLine{}, fmt.Errorf("%w: counted_qty cannot be negative", ErrInvalidArgument)
@@ -269,10 +273,13 @@ func (s *Store) RecordCount(ctx context.Context, taskID, lineID uuid.UUID, count
 	}
 
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE wh_count_lines
+		UPDATE wh_count_lines l
 		SET counted_qty = $3, status = 'counted', note = COALESCE($4, note),
-			counted_by = $5, counted_at = NOW()
-		WHERE id = $2 AND count_task_id = $1`,
+			counted_by = $5, counted_at = NOW(),
+			system_qty = COALESCE((SELECT sb.qty FROM wh_stock_balances sb
+				WHERE sb.item_id = l.item_id AND sb.bin_id = l.bin_id AND sb.lot_key = l.lot_key
+					AND sb.serial_key = l.serial_key AND sb.department = l.department), 0)
+		WHERE l.id = $2 AND l.count_task_id = $1`,
 		taskID, lineID, countedQty, note, actorID)
 	if err != nil {
 		return models.CountLine{}, err
@@ -589,7 +596,7 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.item_id, l.bin_id, l.lot_key, l.serial_key, l.counted_qty, l.variance_qty, l.department
+		SELECT l.id, l.item_id, l.bin_id, l.lot_key, l.serial_key, l.variance_qty, l.department
 		FROM wh_count_lines l
 		WHERE l.count_task_id = $1 AND l.status = 'accepted' AND l.variance_qty <> 0 AND l.counted_qty IS NOT NULL`, taskID)
 	if err != nil {
@@ -598,19 +605,16 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 	type postRow struct {
 		lineID, itemID, binID uuid.UUID
 		lotKey, serialKey     string
-		countedQty            float64
 		varianceQty           float64
 		dept                  string
 	}
 	var toPost []postRow
 	for rows.Next() {
 		var p postRow
-		var counted *float64
-		if err := rows.Scan(&p.lineID, &p.itemID, &p.binID, &p.lotKey, &p.serialKey, &counted, &p.varianceQty, &p.dept); err != nil {
+		if err := rows.Scan(&p.lineID, &p.itemID, &p.binID, &p.lotKey, &p.serialKey, &p.varianceQty, &p.dept); err != nil {
 			rows.Close()
 			return models.CountTask{}, err
 		}
-		p.countedQty = *counted
 		toPost = append(toPost, p)
 	}
 	rows.Close()
@@ -622,12 +626,15 @@ func (s *Store) ApproveCountTask(ctx context.Context, taskID uuid.UUID, actorID 
 	var totalValue float64
 	for _, p := range toPost {
 		dept := p.dept
+		// The difference, not the counted figure: stock received or issued since
+		// the line was counted must survive the approval.
+		variance := p.varianceQty
 		adj, err := s.applyStockChangeTx(ctx, tx, AdjustmentInput{
 			ItemID:     p.itemID,
 			LotKey:     p.lotKey,
 			SerialKey:  p.serialKey,
 			Department: &dept,
-			QtyAfter:   p.countedQty,
+			QtyDelta:   &variance,
 			Reason:     &reason,
 			AdjType:    "cycle_count",
 			ActorID:    actorID,
